@@ -18,13 +18,13 @@ import (
 )
 
 const (
-	DefaultPort           = 8790
+	DefaultPort           = 18790
 	DefaultStartupTimeout = 90 * time.Second
-	ReadyStampFileName    = ".miniskydive_win_ready_v2"
+	ReadyStampFileName    = ".suisheng_ready_v1"
 )
 
 // ExtractZipSafely extracts zipBytes into destDir, stripping an optional single top-level prefix
-// ("MiniSkydive-Windows/") and rejecting any zip-slip path traversal entries.
+// ("SuiSheng-Windows/") and rejecting any zip-slip path traversal entries.
 func ExtractZipSafely(zipBytes []byte, destDir string, stripPrefix string) (int, error) {
 	if len(zipBytes) == 0 {
 		return 0, errors.New("empty zip payload")
@@ -99,7 +99,7 @@ func newHealthClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{Proxy: nil}}
 }
 
-// IsHealthyMiniSkydive checks whether healthURL returns HTTP 200 with a MiniSkydive JSON status payload.
+// IsHealthyMiniSkydive checks whether healthURL returns HTTP 200 with a SuiSheng JSON status payload.
 func IsHealthyMiniSkydive(healthURL string, reqTimeout time.Duration) bool {
 	client := newHealthClient()
 	defer client.CloseIdleConnections()
@@ -226,9 +226,9 @@ func CanBindLoopbackPort(port int) bool {
 	return true
 }
 
-// SelectRuntimePort returns preferredPort if a healthy MiniSkydive brain is already listening on it
+// SelectRuntimePort returns preferredPort if a healthy SuiSheng brain is already listening on it
 // or if it can be bound cleanly; otherwise it automatically falls back to an available loopback port
-// so Windows Hyper-V/WSL2 WinNAT port reservations or port conflicts on 8790 never break startup.
+// so Windows Hyper-V/WSL2 WinNAT port reservations or port conflicts on 18790 never break startup.
 func SelectRuntimePort(preferredPort int) (port int, alreadyRunning bool, err error) {
 	client := newHealthClient()
 	defer client.CloseIdleConnections()
@@ -354,23 +354,23 @@ func readLogTail(r io.ReaderAt, size int64, maxBytes int) string {
 	return strings.TrimSpace(string(trimmed[start:]))
 }
 
-// ResolveInstallDir chooses `%LOCALAPPDATA%\Programs\MiniSkydive` on Windows.
+// ResolveInstallDir chooses `%LOCALAPPDATA%\Programs\SuiSheng` on Windows.
 func ResolveInstallDir() (string, error) {
-	if override := strings.TrimSpace(os.Getenv("MINISKYDIVE_INSTALL_DIR")); override != "" {
+	if override := strings.TrimSpace(os.Getenv("SUISHENG_INSTALL_DIR")); override != "" {
 		return override, nil
 	}
 	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
-		return filepath.Join(localAppData, "Programs", "MiniSkydive"), nil
+		return filepath.Join(localAppData, "Programs", "SuiSheng"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, "AppData", "Local", "Programs", "MiniSkydive"), nil
+	return filepath.Join(home, "AppData", "Local", "Programs", "SuiSheng"), nil
 }
 
 // LaunchApp boots first-time setup if needed, ensures the local brain server is running,
-// and launches the MiniSkydive Windows Floating Bar & Overlay.
+// and launches the SuiSheng Windows Floating Bar & Overlay.
 func LaunchApp(rootDir string, phoneMode bool, port int) error {
 	logDir := filepath.Join(rootDir, "runs")
 	_ = os.MkdirAll(logDir, 0o755)
@@ -441,7 +441,7 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 			if lf != nil {
 				_ = lf.Close()
 			}
-			return fmt.Errorf("failed to start MiniSkydive brain: %w", err)
+			return fmt.Errorf("failed to start SuiSheng brain: %w", err)
 		}
 		if lf != nil {
 			_ = lf.Close()
@@ -458,12 +458,12 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 			time.Sleep(80 * time.Millisecond)
 			tail := ReadLogTail(brainLogPath, 900)
 			if tail != "" {
-				return fmt.Errorf("MiniSkydive local runtime failed on 127.0.0.1:%d (%v).\n\nRecent brain.log:\n%s", activePort, readyErr, tail)
+				return fmt.Errorf("SuiSheng local runtime failed on 127.0.0.1:%d (%v).\n\nRecent brain.log:\n%s", activePort, readyErr, tail)
 			}
 			if bootTail := ReadLogTail(bootstrapLogPath, 600); bootTail != "" {
-				return fmt.Errorf("MiniSkydive local runtime failed on 127.0.0.1:%d (%v).\n\nRecent bootstrap.log:\n%s", activePort, readyErr, bootTail)
+				return fmt.Errorf("SuiSheng local runtime failed on 127.0.0.1:%d (%v).\n\nRecent bootstrap.log:\n%s", activePort, readyErr, bootTail)
 			}
-			return fmt.Errorf("MiniSkydive local runtime did not become ready on 127.0.0.1:%d (%v; check %s)", activePort, readyErr, brainLogPath)
+			return fmt.Errorf("SuiSheng local runtime did not become ready on 127.0.0.1:%d (%v; check %s)", activePort, readyErr, brainLogPath)
 		}
 		ownsBackend = true
 	}

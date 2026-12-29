@@ -1252,17 +1252,6 @@ def test_mcp_stdio_subprocess_roundtrip() -> None:
             proc.kill()
 
 
-def test_plugin_bundle_files_valid() -> None:
-    root = Path(__file__).resolve().parents[1] / "plugin" / "skydive-computer-use"
-    manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
-    assert manifest["name"] == "skydive-computer-use"
-    assert (root / manifest["logo"]).is_file()
-    mcp_cfg = json.loads((root / "mcp_config.json").read_text(encoding="utf-8"))
-    assert "skydive-computer-use" in mcp_cfg["mcpServers"]
-    assert (root / "skills" / "skydive-computer-use" / "SKILL.md").is_file()
-    assert (root / "rules" / "AGENTS.md").is_file()
-
-
 def test_issue25_windows_stdio_pipe_exits_cleanly_on_eof(monkeypatch) -> None:
     """Issue #25: Windows _serve_stdio reads stdin via asyncio.to_thread(readline) and exits cleanly on EOF."""
     import io

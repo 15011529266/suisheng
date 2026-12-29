@@ -250,7 +250,7 @@ def test_web_console_and_session_android_phone_e2e(tmp_path, monkeypatch):
     with TestClient(app) as client:
         # 1. Verify `/console` & `/phone` HTML UI and `/v1/device` target switching
         assert client.get("/console").status_code == 200
-        assert "MiniSkydive Console" in client.get("/phone").text
+        assert "随声控制台" in client.get("/phone").text
 
         r_set = client.post("/v1/device", json={"device_target": "phone", "adb_serial": "emu-phone"})
         assert r_set.status_code == 200
@@ -493,8 +493,8 @@ def _inspect_pe64(raw: bytes) -> dict[str, int]:
 def test_compiled_windows_exe_pe64_headers_and_zero_secrets():
     import pytest
 
-    setup_exe = REPO_ROOT / "dist" / "MiniSkydive-Windows-x64-Setup.exe"
-    win_zip = REPO_ROOT / "dist" / "MiniSkydive-Windows-x64.zip"
+    setup_exe = REPO_ROOT / "dist" / "SuiSheng-Setup.exe"
+    win_zip = REPO_ROOT / "dist" / "SuiSheng-Windows-x64.zip"
     if not setup_exe.is_file() or not win_zip.is_file():
         pytest.skip("Prebuilt dist/ Windows installers not present in clean CI checkout")
 
@@ -513,18 +513,18 @@ def test_compiled_windows_exe_pe64_headers_and_zero_secrets():
 
     with zipfile.ZipFile(win_zip, "r") as zf:
         names = set(zf.namelist())
-        assert "MiniSkydive-Windows/MiniSkydive.exe" in names
-        assert "MiniSkydive-Windows/windows/miniskydive_win.py" in names
-        assert "MiniSkydive-Windows/assets/MiniSkydive.ico" in names
-        assert "MiniSkydive-Windows/models/silero_vad.onnx" in names
+        assert "SuiSheng-Windows/SuiSheng.exe" in names
+        assert "SuiSheng-Windows/windows/miniskydive_win.py" in names
+        assert "SuiSheng-Windows/assets/SuiSheng.ico" in names
+        assert "SuiSheng-Windows/models/silero_vad.onnx" in names
         for n in names:
             assert not n.endswith(".env.local"), f"Secret file leaked into zip: {n}"
 
-        launcher_bytes = zf.read("MiniSkydive-Windows/MiniSkydive.exe")
+        launcher_bytes = zf.read("SuiSheng-Windows/SuiSheng.exe")
         launcher_pe = _inspect_pe64(launcher_bytes)
         assert launcher_pe["machine"] == 0x8664
         assert launcher_pe["magic"] == 0x20B
-        assert launcher_pe["subsystem"] == 2, "MiniSkydive.exe MUST be WINDOWS_GUI subsystem (2) so no black console flashes!"
+        assert launcher_pe["subsystem"] == 2, "SuiSheng.exe MUST be WINDOWS_GUI subsystem (2) so no black console flashes!"
 
 
 class _FakeWin32Env:

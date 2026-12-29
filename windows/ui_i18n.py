@@ -26,8 +26,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "st_reconnecting": "RETRY",
         "st_offline": "OFFLINE",
         # Floating bar
-        "bar_placeholder": "Ask MiniSkydive, or just speak…",
-        "bar_placeholder_busy": "Ask MiniSkydive…",
+        "bar_placeholder": "Ask SuiSheng, or just speak…",
+        "bar_placeholder_busy": "Ask SuiSheng…",
         "bar_placeholder_paused": "Voice paused. Type a request…",
         "btn_stop": "Stop",
         "tip_ink": "Screen ink & captions",
@@ -35,7 +35,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "tip_activity": "Recent runs & quit",
         "tip_settings": "Settings",
         # Cards & drawers
-        "card_reply_kicker": "MiniSkydive",
+        "card_reply_kicker": "SuiSheng",
         "card_voice_kicker": "LIVE VOICE",
         "btn_restart_admin": "Restart as admin",
         "drawer_api_title": "API & Model",
@@ -58,7 +58,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "lbl_bottom_caption": "Reply captions",
         "btn_clear_ink": "Clear ink",
         # Settings window
-        "settings_title": "MiniSkydive Settings",
+        "settings_title": "SuiSheng Settings",
         "tab_api": "API & Model",
         "tab_general": "General",
         "tab_permissions": "Permissions",
@@ -108,7 +108,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "st_enabled": "Enabled",
         "perm_uipi": "Administrator access",
         "perm_uipi_std": "Restart as administrator to interact with elevated windows.",
-        "perm_uipi_elev": "MiniSkydive is running as administrator.",
+        "perm_uipi_elev": "SuiSheng is running as administrator.",
         "st_elevated": "Elevated",
         "btn_open_privacy": "Open settings",
         "btn_refresh": "Refresh Status",
@@ -117,7 +117,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "hk_esc": "Stop the task and clear ink",
         "hk_esc2": "Pause voice and screen capture",
         # History window
-        "hist_title": "MiniSkydive Task History",
+        "hist_title": "SuiSheng Task History",
         "hist_count": "Session Runs ({n})",
         "btn_clear_done": "Clear Finished",
         "hist_empty_title": "No Session History Yet",
@@ -162,8 +162,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "st_reconnecting": "重连中",
         "st_offline": "离线",
         # Floating bar
-        "bar_placeholder": "向 MiniSkydive 提问，或直接说话…",
-        "bar_placeholder_busy": "向 MiniSkydive 提问…",
+        "bar_placeholder": "向随声提问，或直接说话…",
+        "bar_placeholder_busy": "向随声提问…",
         "bar_placeholder_paused": "语音已暂停，仍可输入指令…",
         "btn_stop": "停止",
         "tip_ink": "屏幕标注与字幕",
@@ -171,7 +171,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "tip_activity": "最近任务与退出",
         "tip_settings": "设置",
         # Cards & drawers
-        "card_reply_kicker": "MiniSkydive",
+        "card_reply_kicker": "SuiSheng",
         "card_voice_kicker": "实时语音",
         "btn_restart_admin": "以管理员身份重启",
         "drawer_api_title": "API 与模型",
@@ -194,7 +194,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "lbl_bottom_caption": "底部字幕",
         "btn_clear_ink": "清除标注",
         # Settings window
-        "settings_title": "MiniSkydive 设置",
+        "settings_title": "随声设置",
         "tab_api": "API 与模型",
         "tab_general": "通用",
         "tab_permissions": "权限",
@@ -244,7 +244,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "st_enabled": "已开启",
         "perm_uipi": "管理员权限",
         "perm_uipi_std": "操作高权限窗口需要以管理员身份重启。",
-        "perm_uipi_elev": "MiniSkydive 正以管理员身份运行。",
+        "perm_uipi_elev": "随声正以管理员身份运行。",
         "st_elevated": "已提权",
         "btn_open_privacy": "打开系统设置",
         "btn_refresh": "刷新状态",
@@ -253,7 +253,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "hk_esc": "停止当前任务并清除标注",
         "hk_esc2": "暂停语音和屏幕采集",
         # History window
-        "hist_title": "MiniSkydive 任务历史",
+        "hist_title": "随声任务历史",
         "hist_count": "会话任务（{n}）",
         "btn_clear_done": "清除已完成",
         "hist_empty_title": "暂无任务历史",

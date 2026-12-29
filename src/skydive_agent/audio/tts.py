@@ -233,7 +233,7 @@ class LocalDesktopTTSPlayer:
         self.stop()
         suffix = ".mp3" if "mpeg" in mime_type or "mp3" in mime_type else ".wav"
         try:
-            fd, raw_path = tempfile.mkstemp(prefix="miniskydive_tts_", suffix=suffix)
+            fd, raw_path = tempfile.mkstemp(prefix="suisheng_tts_", suffix=suffix)
             os.close(fd)
             tmp_path = Path(raw_path)
             tmp_path.write_bytes(audio_bytes)

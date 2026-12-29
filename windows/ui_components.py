@@ -1378,7 +1378,7 @@ class RichWindowsUIMixin:
         logo = self._label(brand)
         _set_image(logo, theme.load_brand_logo(sp(30)))
         logo.pack(side="left", padx=(0, sp(9)))
-        self._label(brand, "MiniSkydive", 14, bold=True).pack(side="left")
+        self._label(brand, "随声", 14, bold=True).pack(side="left")
 
         def choose(tab):
             if tab != self._settings_tab:

@@ -203,7 +203,7 @@ def ensure_local_asr_profile_model(profile: str, model_dir: Path | None = None, 
                     for attempt in range(3):
                         try:
                             print(f"[ASR] Downloading {prof_id} ({fname}, try {attempt + 1}) -> {dst} ...", flush=True)
-                            req = urllib.request.Request(url, headers={"User-Agent": "MiniSkydive/0.3"})
+                            req = urllib.request.Request(url, headers={"User-Agent": "python-urllib"})
                             with urllib.request.urlopen(req, timeout=25) as resp, tmp.open("wb") as out:
                                 total = int(resp.headers.get("Content-Length") or 0)
                                 done = 0
@@ -289,7 +289,7 @@ def default_local_asr_dir() -> Path:
     if sys.platform == "win32":
         local_appdata = os.environ.get("LOCALAPPDATA")
         base = Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")
-        return base / "MiniSkydive" / "models" / "sensevoice"
+        return base / "SuiSheng" / "models" / "sensevoice"
     return Path.home() / ".cache" / "skydive-agent" / "models" / "sensevoice"
 
 
@@ -338,7 +338,7 @@ def ensure_sensevoice_model(model_dir: Path) -> Path:
             url = f"{base}/{fname}"
             try:
                 print(f"[ASR] Downloading built-in SenseVoice-Small ({fname}) -> {dst} ...", flush=True)
-                req = urllib.request.Request(url, headers={"User-Agent": "MiniSkydive/0.2"})
+                req = urllib.request.Request(url, headers={"User-Agent": "python-urllib"})
                 with urllib.request.urlopen(req, timeout=15) as resp, tmp.open("wb") as out:
                     while chunk := resp.read(256 * 1024):
                         out.write(chunk)

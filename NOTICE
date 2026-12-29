@@ -1,0 +1,15 @@
+随声（SuiSheng）
+Copyright 2026 the SuiSheng authors
+
+本软件基于 MiniSkydive 修改而来：
+  https://github.com/MiG-NJU/MiniSkydive （提交 f64c032，v0.2.1-windows-preview 之后）
+  Copyright 2026 the MiniSkydive authors（南京大学 MiG 团队及贡献者）
+  按 Apache License 2.0 授权，许可证全文见 LICENSE。
+
+主要改动：
+  - 改名为随声（SuiSheng），使用独立的安装目录、设置目录和端口。
+  - 去掉 macOS、Android、SkyDive-Arena 和插件目录，只维护 Windows 版。
+  - 新增和改动的功能见 README.md 和提交历史。
+
+This product is a modified version of MiniSkydive, licensed under the Apache License,
+Version 2.0. See LICENSE for the full text.

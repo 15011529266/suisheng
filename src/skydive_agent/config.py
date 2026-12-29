@@ -40,14 +40,14 @@ def _default_user_data_dir() -> Path:
     if sys.platform == "win32":
         local_appdata = os.environ.get("LOCALAPPDATA")
         base = Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")
-        return base / "MiniSkydive"
+        return base / "SuiSheng"
     return Path.home() / ".local" / "share" / "skydive-agent"
 
 
 @dataclass
 class ServerConfig:
     host: str = "127.0.0.1"
-    port: int = 8790
+    port: int = 18790
     # Extra Host names (besides localhost and IP addresses) and extra browser origins that may use
     # the local API. Empty by default: only native clients and the brain's own /console page.
     allowed_hosts: list[str] = field(default_factory=list)

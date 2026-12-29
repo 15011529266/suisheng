@@ -108,9 +108,9 @@ def _ensure_loopback_no_proxy() -> None:
 
 def _win_settings_path() -> Path:
     if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "MiniSkydive"
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "SuiSheng"
     else:
-        base = Path.home() / ".config" / "miniskydive"
+        base = Path.home() / ".config" / "suisheng"
     return base / "settings.json"
 
 
@@ -582,7 +582,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         else:
             self.origin_x, self.origin_y, self.screen_w, self.screen_h = get_windows_primary_bounds()
         self.root = self.tk.Tk()
-        self.root.title("MiniSkydive")
+        self.root.title("随声")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.configure(bg="#0B1120")
@@ -1042,7 +1042,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
             err_msg = f"Saved locally, but local runtime is offline ({http_base}): {exc}"
             print(f"[WIN-SETTINGS] {err_msg}", flush=True)
             self.ui_queue.put(("status", "Offline"))
-            self.ui_queue.put(("say", f"Saved locally — local runtime is offline ({http_base}). Please relaunch MiniSkydive."))
+            self.ui_queue.put(("say", f"Saved locally — local runtime is offline ({http_base}). Please relaunch SuiSheng."))
             return False, err_msg
 
     def _open_settings_dialog(self) -> None:
@@ -1084,7 +1084,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
 
         sp = self._sp
         win = tk.Toplevel(self.root)
-        win.title("MiniSkydive Preferences")
+        win.title("随声设置")
         win.configure(bg="#0B1120")
         win.attributes("-topmost", True)
         if callable(getattr(win, "resizable", None)):
@@ -1096,7 +1096,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         hdr.pack(fill="x", padx=sp(18), pady=(sp(12), sp(6)))
         tk.Label(
             hdr,
-            text="MiniSkydive Preferences",
+            text="随声设置",
             fg="#F8FAFC",
             bg="#0B1120",
             font=("Segoe UI", 12, "bold"),
@@ -1767,7 +1767,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
         hid = self.canvas.create_text(
             card_x0 + sp(16),
             card_y0 + sp(8),
-            text="● MINISKYDIVE",
+            text="● 随声",
             fill="#818CF8",
             font=("Segoe UI", 8, "bold"),
             anchor="nw",
@@ -2092,7 +2092,7 @@ class MiniSkydiveWindowsClient(RichWindowsUIMixin):
                         "id": "win_init",
                         "ts": 0.0,
                         "data": {
-                            "client": "MiniSkydive-Windows/0.1",
+                            "client": "SuiSheng-Windows/0.1",
                             "mode": "drive",
                             "modes": ["drive", "dry-run"],
                             "drive_consent": True,
@@ -2522,8 +2522,8 @@ def main() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
-    ap = argparse.ArgumentParser(description="MiniSkydive Native Windows Companion")
-    ap.add_argument("--url", default="ws://127.0.0.1:8790/v1/session")
+    ap = argparse.ArgumentParser(description="SuiSheng Windows client")
+    ap.add_argument("--url", default="ws://127.0.0.1:18790/v1/session")
     ap.add_argument("--max-edge", type=int, default=1280)
     ap.add_argument("--owns-backend", action="store_true", help="Shut down launcher-spawned local backend on Quit if no other sessions are active")
     args = ap.parse_args()

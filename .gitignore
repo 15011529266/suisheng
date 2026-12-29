@@ -9,9 +9,6 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Swift / macOS build artifacts
-app/.build/
-app/build/
 .DS_Store
 
 # Runtime logs, recordings & session history
@@ -20,19 +17,9 @@ runs/
 .env
 .env.local
 
-# Release archives & Android binary build caches
-/SkyDive-Arena.html
+# Release archives
 dist/
 *.zip
-*.dmg
-*.apk
-*.jks
-android/.gradle/
-android/build/
-android/app/build/
-android/app/libs/*.aar
-android/app/src/main/assets/models/
-android/keystore/
 
 # Windows PyInstaller build outputs
 windows/build/

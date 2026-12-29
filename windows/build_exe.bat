@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-echo [MiniSkydive] Building standalone MiniSkydive.exe with PyInstaller...
+echo [SuiSheng] Building standalone SuiSheng.exe with PyInstaller...
 if exist ".venv\Scripts\python.exe" (
     set "PY=.venv\Scripts\python.exe"
 ) else if exist "..\.venv\Scripts\python.exe" (
@@ -18,8 +18,8 @@ if errorlevel 1 (
 )
 
 set "ICON_ARG="
-if exist "assets\MiniSkydive.ico" set "ICON_ARG=--icon=assets\MiniSkydive.ico"
-if not defined ICON_ARG if exist "..\assets\MiniSkydive.ico" set "ICON_ARG=--icon=..\assets\MiniSkydive.ico"
+if exist "assets\SuiSheng.ico" set "ICON_ARG=--icon=assets\SuiSheng.ico"
+if not defined ICON_ARG if exist "..\assets\SuiSheng.ico" set "ICON_ARG=--icon=..\assets\SuiSheng.ico"
 
 if exist "windows\miniskydive_win.py" (
     set "ENTRY=windows\miniskydive_win.py"
@@ -27,14 +27,14 @@ if exist "windows\miniskydive_win.py" (
     set "ENTRY=miniskydive_win.py"
 )
 
-"%PY%" -m PyInstaller --noconfirm --clean --noconsole --onefile --name MiniSkydive %ICON_ARG% "%ENTRY%"
+"%PY%" -m PyInstaller --noconfirm --clean --noconsole --onefile --name SuiSheng %ICON_ARG% "%ENTRY%"
 if errorlevel 1 (
     echo [ERROR] PyInstaller build failed. See the log above for details.
     exit /b 1
 )
 
-if not exist "dist\MiniSkydive.exe" (
-    echo [ERROR] PyInstaller finished but dist\MiniSkydive.exe was not produced.
+if not exist "dist\SuiSheng.exe" (
+    echo [ERROR] PyInstaller finished but dist\SuiSheng.exe was not produced.
     exit /b 1
 )
-echo [OK] Standalone executable ready at "%CD%\dist\MiniSkydive.exe"
+echo [OK] Standalone executable ready at "%CD%\dist\SuiSheng.exe"
