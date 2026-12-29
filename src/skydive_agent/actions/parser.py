@@ -8,6 +8,7 @@ import shlex
 import sys
 
 from ..types import ActionCommand
+from .step_parser import unquote
 
 _STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
 _PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)")
@@ -58,8 +59,6 @@ def _clean_line(raw: str) -> str:
     if "<｜DSML｜" in s or "<|DSML|" in s:
         s = _DSML_INVOKE_RE.sub(r"\1 ", s)
         s = _DSML_CLOSE_RE.sub("", s).strip()
-    for a, b in (("“", '"'), ("”", '"'), ("„", '"'), ("‘", "'"), ("’", "'")):
-        s = s.replace(a, b)
     s = _PREFIX_RE.sub("", s).strip()
     while s.endswith("`"):
         s = s[:-1].strip()
@@ -67,16 +66,10 @@ def _clean_line(raw: str) -> str:
 
 
 def _unquote(s: str) -> str:
+    """Decode a quoted argument. Quotes inside the text and paths like `C:\\new` stay as written."""
     t = s.strip()
-    if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'"):
-        inner = t[1:-1]
-        return (
-            inner.replace('\\"', '"')
-            .replace("\\'", "'")
-            .replace("\\n", "\n")
-            .replace("\\t", "\t")
-            .replace("\\\\", "\\")
-        )
+    if len(t) >= 2 and t[0] in "\"'“”„‘’" and t[-1] in "\"'“”„‘’":
+        return unquote(t if t[0] == t[-1] and t[0] in "\"'" else f'"{t[1:-1]}"')
     return t
 
 
