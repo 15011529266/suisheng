@@ -20,6 +20,7 @@ from ..actions.marks import Shot, similarity
 from ..actions.screen_feed import Rect
 from ..actions.step_parser import StepEvent, StepParser
 from ..actions.takeover import Takeover
+from ..llm.errors import ModelError
 from ..safety.apps import TERMINAL_EXES, stricter
 from ..safety.gate import READ_ONLY, Decision, Gate, Scene, Target, describe, sensitivity
 from ..types import ActionCommand
@@ -49,14 +50,6 @@ class Interrupted(Exception):
 
 class Stopped(Exception):
     pass
-
-
-class ModelError(RuntimeError):
-    """A model could not be used. The message is written for the user."""
-
-    def __init__(self, message: str, *, retry: bool = False) -> None:
-        super().__init__(message)
-        self.retry = retry
 
 
 @dataclass(frozen=True)
@@ -645,6 +638,8 @@ class Pilot:
                 if end.kind:
                     break
         self._account(model, first, (time.perf_counter() - t0) * 1000 - act_ms, act_ms)
+        if not end.kind and getattr(model, "last_finish", "") == "length":
+            self._remark = "上一次的输出太长，在中途断开了。请从断开的地方接着写，不要重复已经写好的部分。"
         if plan and end.kind in ("", "done"):
             return TurnEnd("plan", "\n".join(plan))
         if rings and mode == "guide" and end.kind == "":

@@ -495,6 +495,8 @@ def test_openai_realtime_websocket_bridge_voice_and_multistep_gui(tmp_path):
                         saw_voice_transcript = True
                     elif ev["type"] == "say" and "OpenAI Realtime 已连接" in ev["data"]["text"]:
                         saw_voice_reply = True
+                    elif ev["type"] == "computer.commands":  # answered as a real client does, otherwise the server waits 30 s
+                        ws.send_json({"type": "computer.command.results", "data": {"results": [{"cmd_id": c["cmd_id"], "ok": True, "exec_ms": 1.0} for c in ev["data"]["cmds"]]}})
                     elif ev["type"] == "task.outcome" and ev["data"]["outcome"] == "completed" and saw_voice_reply:
                         break
                 assert saw_voice_transcript and saw_voice_reply

@@ -57,6 +57,7 @@ plan "输入 | 搜索框 | 张三"
 plan "按键 |  | enter"
 步骤可以超过 5 行。用户同意后你再执行。"""
 WEEKDAYS = "一二三四五六日"
+MAX_TOKENS = 8192  # room for a long text to type
 
 
 @dataclass(frozen=True)
@@ -75,9 +76,9 @@ class Request:
     now: str
     images: tuple[Shot, ...] = ()
     think: bool = False
-    max_tokens: int = 2048
+    max_tokens: int = MAX_TOKENS
 
-    def messages(self) -> list[dict[str, Any]]:
+    def messages(self, *, detail: str = "") -> list[dict[str, Any]]:
         """OpenAI chat format. Texts come first, pictures last; nothing before the last message ever changes."""
         out: list[dict[str, Any]] = [{"role": "system", "content": self.system}]
         user = self.goal
@@ -85,18 +86,19 @@ class Request:
             out += ({"role": "user", "content": user}, {"role": "assistant", "content": t.actions or "wait 100"})
             user = t.result or "已执行。"
         text = f"{user}\n\n{self.now}" if self.now else user
-        pics = [{"type": "image_url", "image_url": {"url": data_url(s.jpeg)}} for s in self.images]
+        pics = [{"type": "image_url", "image_url": {"url": data_url(s.jpeg), **({"detail": detail} if detail else {})}} for s in self.images]
         out.append({"role": "user", "content": [{"type": "text", "text": text}, *pics] if pics else text})
         return out
 
-    def digest(self) -> str:
-        """The history as one text, for providers that get a fresh request every time."""
-        lines = [self.goal]
-        if self.turns:
-            lines.append("\n已经做过的：")
-            for i, t in enumerate(self.turns, 1):
-                lines.append(f"{i}. {' ; '.join(x.strip() for x in t.actions.splitlines() if x.strip())}\n   结果：{t.result or '已执行。'}")
-        return "\n".join(lines)
+    def story(self, *, keep: int = 0) -> list[str]:
+        """The goal and one text per finished step, for providers that get a fresh request every time."""
+        out, skipped = [self.goal], len(self.turns) - keep if keep else 0
+        for i, t in enumerate(self.turns, 1):
+            if i <= skipped:
+                continue
+            head = "" if i > 1 and i - 1 > skipped else "已经做过的：\n" if skipped <= 0 else f"前面还做过 {skipped} 步，最近的几步是：\n"
+            out.append(f"{head}{i}. {' ; '.join(x.strip() for x in t.actions.splitlines() if x.strip()) or '等待'}\n结果：{t.result or '已执行。'}")
+        return out
 
 
 @dataclass
@@ -132,7 +134,7 @@ class Dialogue:
         self.turns.append(Turn(actions, result))
 
     def request(self, obs: Observation | None, *, rule: str = "", remark: str = "", mode: str = "drive", think: bool = False, extra: Iterable[Shot] = (),
-                max_tokens: int = 2048) -> Request:
+                max_tokens: int = MAX_TOKENS) -> Request:
         lines: list[str] = []
         if self.fresh:
             lines.append("【用户刚刚说，优先于原目标】" + "；".join(self.fresh))

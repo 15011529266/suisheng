@@ -44,7 +44,7 @@ VERBS = frozenset(
 _QUOTES = {'"': '"', "“": "”", "'": "'", "‘": "’", "「": "」", "『": "』"}
 _PREFIX_RE = re.compile(r"^(?:[-*•>]+\s+|\d{1,2}[.)、]\s*|`+)")
 _HEAD_RE = re.compile(r"\s*([A-Za-z_]+)([\s:：(]*)")
-_MARK_RE = re.compile(r"^[@#\[]\s*(\d{1,3})\s*\]?$")
+_MARK_RE = re.compile(r"^(?:[@#]\s*(\d{1,3})|\[[@#]?(\d{1,3})\])$")
 _NUM_RE = re.compile(r"^[(\[]?\s*-?\d+(?:\.\d+)?\s*[)\],，]?$")
 _THINK_OPEN, _THINK_CLOSE = "<think>", "</think>"
 _PATH_TOKEN_RE = re.compile(r"(?:^|[^A-Za-z])[A-Za-z]:(?:\\|$)|^\\\\|^%[A-Za-z_]+%|^\.{1,2}(?:\\|$)")
@@ -162,7 +162,7 @@ def _tokens(body: str) -> list[str]:
 
 def _mark(tok: str) -> int | None:
     m = _MARK_RE.match(tok)
-    return int(m.group(1)) if m else None
+    return int(m.group(1) or m.group(2)) if m else None
 
 
 def _num(tok: str) -> float | None:
@@ -236,7 +236,7 @@ def _build(verb: str, body: str, raw: str) -> ActionCommand | None:
             params = obj
         return ActionCommand(verb, {"name": head, "params": params}, raw)
 
-    toks = _tokens(body)
+    toks = _tokens(re.sub(r"^@\s+(?=\d)", "@", body))
     if verb == "noop":
         return ActionCommand(verb, {}, raw)
     if verb == "wait":

@@ -5,6 +5,7 @@ needed for things without a name, and always refer to one specific picture.
 """
 from __future__ import annotations
 
+import base64
 import io
 import re
 from dataclasses import dataclass, field, replace
@@ -50,7 +51,12 @@ class Shot:
     rect: Rect
     masked: bool = False
 
+    def base64(self) -> str:
+        return base64.b64encode(self.jpeg).decode("ascii")
+
     def to_screen(self, x: float, y: float, *, normalized: bool = False) -> tuple[int, int]:
+        if x <= 1 and y <= 1 and (x % 1 or y % 1):  # some models answer in fractions, whatever they are told
+            x, y, normalized = x * 1000, y * 1000, True
         w, h = (1000, 1000) if normalized else self.size
         l, t, r, b = self.rect
         px = l + (x + 0.5) * (r - l) / w - 0.5

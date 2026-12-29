@@ -8,11 +8,13 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from skydive_agent.actions.marks import Shot
 from skydive_agent.actions.step_parser import parse_steps
+from skydive_agent.agent.dialogue import Request, Turn
 from skydive_agent.agent.steering import SteeringQueue, classify
 from skydive_agent.safety.apps import AppRules, stricter
 from skydive_agent.safety.gate import Gate, Scene, Target, describe, sensitivity
-from skydive_agent.safety.privacy import PrivacyError, PrivacySettings, Shield, cn_id_ok, data_url, find_numbers, luhn_ok
+from skydive_agent.safety.privacy import PrivacyError, PrivacySettings, Shield, cn_id_ok, find_numbers, luhn_ok
 
 CARD = "6222 0212 3456 7890 128"
 CARD_OK = next(f"622202123456789012{d}" for d in range(10) if luhn_ok(f"622202123456789012{d}"))
@@ -197,22 +199,19 @@ def jpeg(color: int = 200) -> bytes:
     return buf.getvalue()
 
 
-def msg(img: bytes, text: str = "看图") -> list[dict]:
-    return [{"role": "system", "content": "s"}, {"role": "user", "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": data_url(img)}}]}]
-
-
 def test_only_sealed_pictures_leave():
     s, img = Shield(), jpeg()
+
+    def request(picture, text="你好"):
+        return Request("规则", "目标", (Turn(f'type "{text}"', text),), text, (Shot("window", picture, (10, 10), (0, 0, 10, 10)),))
     with pytest.raises(PrivacyError):
-        s.outbound(msg(img))
-    with pytest.raises(PrivacyError):
-        s.outbound([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}])
+        s.clear(request(img))
     assert not s.sent
     s.seal(img)
-    out = s.outbound(msg(img, f"卡号 {CARD_OK}"), provider="qwen")
-    assert CARD_OK not in str(out) and "[卡号1]" in out[1]["content"][0]["text"]
+    out = s.clear(request(img, f"卡号 {CARD_OK}"), provider="qwen")
+    assert CARD_OK not in str(out.messages()) and "[卡号1]" in out.now and "[卡号1]" in out.turns[0].actions and out.images[0].jpeg == img
     assert s.sent[-1].provider == "qwen" and s.sent[-1].images == (img,) and CARD_OK not in s.sent[-1].text
-    assert s.outbound(msg(jpeg(9), CARD_OK), local=True)[1]["content"][0]["text"] == CARD_OK
+    assert CARD_OK in s.clear(request(jpeg(9), CARD_OK), local=True).now and len(s.sent) == 1
 
 
 def test_painting():

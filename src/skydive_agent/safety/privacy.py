@@ -13,7 +13,7 @@ import re
 import threading
 import time
 from collections import OrderedDict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
 import numpy as np
@@ -203,44 +203,16 @@ class Shield:
             return hashlib.sha256(jpeg).hexdigest() in self._sealed
 
     # -- the exit
-    def outbound(self, messages: list[dict[str, Any]], *, provider: str = "", local: bool = False) -> list[dict[str, Any]]:
-        """Return a cleared copy of the request, or refuse it. Every provider calls this last."""
+    def clear(self, request: Any, *, provider: str = "", local: bool = False) -> Any:
+        """A cleared copy of a model request, or a refusal. Every model calls this before anything is sent."""
         if local:
-            return messages
-        out: list[dict[str, Any]] = []
-        texts: list[str] = []
-        images: list[bytes] = []
-        for msg in messages:
-            content = msg.get("content")
-            if isinstance(content, str):
-                content = self.text(content)
-                texts.append(f"[{msg.get('role')}] {content}")
-            elif isinstance(content, list):
-                parts = []
-                for p in content:
-                    if p.get("type") == "text":
-                        p = {**p, "text": self.text(p.get("text") or "")}
-                        texts.append(f"[{msg.get('role')}] {p['text']}")
-                    elif p.get("type") == "image_url":
-                        raw = _data_url_bytes((p.get("image_url") or {}).get("url") or "")
-                        if raw is None or not self.is_sealed(raw):
-                            raise PrivacyError("有一张没有经过隐私处理的截图，已拦下，没有发出")
-                        images.append(raw)
-                    parts.append(p)
-                content = parts
-            out.append({**msg, "content": content})
-        self.sent.append(Sent(time.time(), provider, "\n\n".join(texts[-3:]), tuple(images)))
+            return request
+        if not all(self.is_sealed(s.jpeg) for s in request.images):
+            raise PrivacyError("有一张没有经过隐私处理的截图，已经拦下，没有发出")
+        turns = tuple(replace(t, actions=self.text(t.actions), result=self.text(t.result)) for t in request.turns)
+        out = replace(request, system=self.text(request.system), goal=self.text(request.goal), turns=turns, now=self.text(request.now))
+        self.sent.append(Sent(time.time(), provider, "\n\n".join((*out.story(), out.now)), tuple(s.jpeg for s in request.images)))
         return out
-
-
-def _data_url_bytes(url: str) -> bytes | None:
-    head, _, body = url.partition(",")
-    if not head.startswith("data:") or not head.endswith(";base64"):
-        return None
-    try:
-        return base64.b64decode(body, validate=True)
-    except ValueError:
-        return None
 
 
 def data_url(jpeg: bytes, mime: str = "image/jpeg") -> str:
