@@ -25,6 +25,7 @@ TAKEOVER_MESSAGE = "检测到你接管了鼠标，随时告诉我继续"
 KEYBOARD_MESSAGE = "检测到你在用键盘，我先停下，随时告诉我继续"
 _MODIFIER_VKS = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x14, 0x90, 0x91}
 _MEDIA_VKS = set(range(0xAD, 0xB8))
+_BUTTONS = ((VK_LBUTTON, "left"), (VK_RBUTTON, "right"), (VK_MBUTTON, "middle"))
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class TakeoverMonitor:
         self._busy = 0
         self._expected: tuple[int, int] | None = None
         self._quiet_until = 0.0
+        self._last_tick = -1
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.taken: Takeover | None = None
@@ -72,6 +74,7 @@ class TakeoverMonitor:
                 self._expected = self.api.cursor()
                 self._armed = True
                 self._quiet_until = self._clock() + 0.03
+                self._last_tick = self.api.tick_ms()
 
     def arm(self) -> None:
         with self._lock:
@@ -93,11 +96,15 @@ class TakeoverMonitor:
     def armed(self) -> bool:
         return self._armed
 
+    def user_acted(self) -> bool:
+        """Did the user touch mouse or keyboard after our last own input?"""
+        return self.api.tick_ms() - self.api.idle_ms() > self._last_tick + 15
+
     # -- detection
-    def poll(self) -> Takeover | None:
-        """One check. Returns the takeover when it happens (once)."""
+    def poll(self, *, now: bool = False) -> Takeover | None:
+        """One check. Returns the takeover when it happens (once). `now` skips the short pause after our own input."""
         with self._lock:
-            if not self._armed or self._busy or self.taken is not None or self._expected is None or self._clock() < self._quiet_until:
+            if not self._armed or self._busy or self.taken is not None or self._expected is None or (not now and self._clock() < self._quiet_until):
                 return None
             x, y = self.api.cursor()
             dist = math.hypot(x - self._expected[0], y - self._expected[1])
@@ -108,7 +115,7 @@ class TakeoverMonitor:
                     self._expected = (x, y)
                     return None
                 hit = Takeover("mouse", int(dist), (x, y))
-            elif any(self.api.is_down(vk) for vk in (VK_LBUTTON, VK_RBUTTON, VK_MBUTTON)):
+            elif any(self.api.is_down(vk) and name not in self.held_buttons for vk, name in _BUTTONS):
                 hit = Takeover("click", int(dist), (x, y))
             if hit is None:
                 return None

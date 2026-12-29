@@ -73,7 +73,8 @@ class FocusGuard:
         if self.anchor:
             self.anchor = Anchor(**{**self.anchor.__dict__, "focus": self.api.focus_hwnd(self.anchor.hwnd)})
 
-    def _lost(self, actual_hwnd: int, reason: str) -> FocusLost:
+    def lost(self, actual_hwnd: int, reason: str = "window") -> FocusLost:
+        """Describe what is in the way instead of the anchored window."""
         assert self.anchor is not None
         own = actual_hwnd in set(self.own_windows())
         info = self.api.info(actual_hwnd) if actual_hwnd else None
@@ -89,13 +90,13 @@ class FocusGuard:
             raise FocusLost(Anchor(0, title="目标窗口"), self.api.foreground())
         fg = self.api.foreground_hwnd()
         if fg != a.hwnd:
-            raise self._lost(fg, "window")
+            raise self.lost(fg, "window")
         if control and a.focus and self.api.focus_hwnd(a.hwnd) != a.focus:
-            raise self._lost(fg, "focus")
+            raise self.lost(fg, "focus")
         if peer and a.peer is not None and self.peer_probe is not None:
             now = self.peer_probe(a.hwnd)
             if now is not None and not self.same_peer(a.peer, now):
-                raise self._lost(fg, "peer")
+                raise self.lost(fg, "peer")
 
     def check_point(self, x: int, y: int, *, expected_root: int = 0) -> None:
         """Call immediately before a click: the topmost window there must be the one that was seen."""
@@ -110,4 +111,4 @@ class FocusGuard:
         # Drop-down lists and menus are separate windows that belong to the same program.
         if not expected_root and root and self.api.root_owner(root) == self.api.root_owner(a.hwnd):
             return
-        raise self._lost(root, "covered")
+        raise self.lost(root, "covered")
