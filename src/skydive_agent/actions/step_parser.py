@@ -24,6 +24,7 @@ MAX_STEPS = 5
 TEXT_VERBS = frozenset({"type", "fill"})
 _STRING_VERBS = frozenset({"open_app", "open_url", "say", "ask", "note", "done", "fail", "escalate", "plan"})
 _POINTER_VERBS = frozenset({"click", "double_click", "right_click", "middle_click", "move"})
+_FREE_VERBS = frozenset({"say", "note", "plan", "done", "fail", "noop"})  # do not count towards MAX_STEPS
 _SHAPES = frozenset({"circle", "arrow", "bubble", "highlight", "number"})
 _VERB_ALIASES = {
     "reply": "say", "answer": "say", "speak": "say", "tell": "say",
@@ -522,10 +523,10 @@ class StepParser:
     def _emit(self, out: list[StepEvent], cmd: ActionCommand | None) -> None:
         if cmd is None:
             return
-        if self.count >= self.max_steps and cmd.verb not in ("say", "note", "done", "fail"):
-            self.overflow = True
-            return
-        if cmd.verb not in ("say", "note", "done", "fail", "noop"):
+        if cmd.verb not in _FREE_VERBS:
+            if self.count >= self.max_steps:
+                self.overflow = True
+                return
             self.count += 1
         out.append(StepEvent("cmd", cmd))
 

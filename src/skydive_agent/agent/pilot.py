@@ -1,0 +1,860 @@
+"""The task loop: look, ask the model for up to five steps, do them, prove the effect, look again.
+
+The user stays in charge at every moment. Speaking freezes the hands, a new instruction reaches the
+model with the very next request, moving the mouse suspends the task, and nothing sensitive happens
+without a yes. The goal and the progress survive all of that.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+from functools import partial
+from typing import Any, TypeVar
+
+from ..actions.desk import ActResult, Desk, Located, Observation, app_name
+from ..actions.marks import Shot, similarity
+from ..actions.screen_feed import Rect
+from ..actions.step_parser import StepEvent, StepParser
+from ..actions.takeover import Takeover
+from ..safety.apps import TERMINAL_EXES, stricter
+from ..safety.gate import Decision, Gate, Scene, Target, describe, sensitivity
+from ..types import ActionCommand
+from .dialogue import GUIDE_RULE, PLAN_RULE, Dialogue, system_prompt
+from .progress import EFFECT, POINTER, Step, Verdict, judge, may_repeat, signature
+from .steering import Instruction, SteeringQueue, classify
+
+T = TypeVar("T")
+_END = object()
+_WHERE = re.compile(r"在哪|哪里|哪儿|什么地方|怎么(?:弄|设|做|用|找|打开|关|改|加|调|切|开|操作|进|才能)|如何|教我|教教我|指给我|指一下|圈出来|where is|how (?:do|can|to)", re.I)
+_DO_IT = re.compile(r"帮我|给我(?!指|圈|看)|替我|请你?(?:把|打开|点)|直接")
+BACK_AFTER_TAKEOVER = "用户刚才自己动手操作过，画面可能和之前不同，请按现在的画面继续。"
+
+
+class Interrupted(Exception):
+    """The current turn is over: a new instruction, a pause or a takeover."""
+
+
+class Stopped(Exception):
+    pass
+
+
+class ModelError(RuntimeError):
+    """A model could not be used. The message is written for the user."""
+
+    def __init__(self, message: str, *, retry: bool = False) -> None:
+        super().__init__(message)
+        self.retry = retry
+
+
+@dataclass(frozen=True)
+class Card:
+    """A question with buttons. It never takes the focus and never listens to the Enter key."""
+
+    kind: str  # confirm | plan | privacy | budget
+    title: str
+    detail: str = ""
+    lines: tuple[str, ...] = ()
+    options: tuple[tuple[str, str], ...] = (("yes", "允许"), ("no", "拒绝"))
+    button_only: bool = False  # a spoken yes is not enough
+    timeout_s: float = 60.0
+
+
+class PilotUI:
+    """What the loop shows to the user. Every method may be overridden; the base class stays silent."""
+
+    def state(self, name: str, detail: str = "") -> None: ...
+    def step(self, text: str, status: str, rect: Rect | None = None) -> None: ...
+    def say(self, text: str) -> None: ...
+    def ask(self, question: str) -> None: ...
+    def task(self, title: str, state: str, note: str = "") -> None: ...
+    def annotate(self, shape: str, rect: Rect | None, text: str = "", number: int = 0) -> None: ...
+    def heard(self, ins: Instruction) -> None: ...
+    def metrics(self, data: dict[str, Any]) -> None: ...
+    def remember(self, key: str, value: Any) -> None: ...
+
+    async def choose(self, card: Card) -> str:
+        """Id of the chosen option, "" when nobody answered in time."""
+        return ""
+
+
+@dataclass
+class PilotSettings:
+    mode: str = "drive"  # drive | plan | guide
+    max_turns: int = 36
+    token_limit: int = 0  # per task, 0 = no limit
+    max_zooms: int = 2
+    hold_limit_s: float = 12.0
+    loading_limit_s: float = 10.0
+    answer_limit_s: float = 900.0
+
+
+@dataclass(frozen=True)
+class Outcome:
+    state: str  # done | failed | stopped
+    note: str = ""
+
+
+@dataclass
+class TurnEnd:
+    kind: str = ""  # "" | done | fail | ask | zoom | plan | failed | escalate
+    text: str = ""
+    box: Rect | None = None
+
+
+@dataclass
+class PlanGuard:
+    """An approved plan. Anything that changes something and is not in it needs a new yes."""
+
+    lines: tuple[str, ...]
+    each: bool = False  # ask before every step
+
+    def covers(self, cmd: ActionCommand, target: Target) -> bool:
+        if cmd.verb in ("scroll", "move", "open_app"):
+            return True
+        parts = [[p.strip() for p in (ln.split("|") + ["", ""])[:3]] for ln in self.lines]
+        text, keys = str(cmd.args.get("text") or ""), "+".join(map(str, cmd.args.get("keys") or []))
+        for _verb, goal, content in parts:
+            if cmd.verb in ("type", "fill") and content and similarity(content, text) >= 0.6:
+                return True
+            if cmd.verb == "press" and keys and (keys in content.lower().replace(" ", "") or (keys == "enter" and re.search(r"回车|发送|搜索|确认", f"{_verb}{goal}{content}"))):
+                return True
+            if cmd.verb in POINTER | {"type", "fill"} and target.name and max(similarity(goal, target.name), similarity(content, target.name)) >= 0.6:
+                return True
+        return False
+
+
+class Pilot:
+    def __init__(self, desk: Desk, ui: PilotUI, model: Callable[[], Any], *, strong: Callable[[], Any] | None = None, gate: Gate | None = None,
+                 skills: Any = None, settings: PilotSettings | None = None) -> None:
+        self.desk, self.ui, self._model, self._strong = desk, ui, model, strong
+        self.gate = gate or Gate(rules=desk.shield.rules)
+        self.skills, self.settings = skills, settings or PilotSettings()
+        self.queue = SteeringQueue(self._on_instruction)
+        self.past: list[str] = []
+        self._hands = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hands")
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._interrupt, self._go, self._news = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self._go.set()
+        self._free = asyncio.Event()  # not set while the user is speaking
+        self._free.set()
+        self._hold_timer: asyncio.TimerHandle | None = None
+        self._stopping = ""
+        self._taken: Takeover | None = None
+        self._remark = ""
+        self._plan: PlanGuard | None = None
+        self._guide_once = False
+        self._steps: list[Step] = []
+        self._raw: list[str] = []
+        self._before: Any = None
+        self._talk: Dialogue | None = None
+        self._times: dict[str, float] = {}
+        self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
+        desk.monitor.on_takeover = self._taken_from_thread
+
+    # ================================================================== what the outside calls (event loop thread)
+    @property
+    def busy(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    @property
+    def paused(self) -> bool:
+        return not self._go.is_set()
+
+    async def submit(self, text: str, *, source: str = "text") -> None:
+        """A sentence from the user. Starts a task, or steers the one that is running."""
+        self._loop = asyncio.get_running_loop()
+        text = (text or "").strip()
+        if not text:
+            self.hold(False)
+            return
+        if self.busy:
+            if classify(text)[0] == "correct" and self.skills is not None and await self.skills.aside(text, self):
+                self.hold(False)  # volume, media keys: does not concern the task
+                return
+            self.queue.put(text, source=source)
+            self.hold(False)
+            return
+        self.hold(False)
+        kind, payload = classify(text)
+        if kind in ("stop", "pause", "resume"):
+            self.ui.state("idle", "现在没有在做的任务")
+            return
+        self._start(payload if kind in ("after", "replace") else text, source)
+
+    def stop(self, reason: str = "") -> None:
+        if self.busy:
+            self._stopping = reason or "已停下"
+            self._break()
+            self._go.set()
+            self._news.set()
+
+    def pause(self) -> None:
+        if self.busy:
+            self._go.clear()
+            self._break()
+            self.ui.state("paused", "已暂停，说“继续”接着做")
+
+    def resume(self) -> None:
+        if not self._go.is_set():
+            if self._taken is not None:
+                self._remark, self._taken = BACK_AFTER_TAKEOVER, None
+            self._go.set()
+            self.ui.state("working")
+
+    def hold(self, on: bool) -> None:
+        """The user began to speak: freeze at once. Released when it was only noise or the text has arrived."""
+        if self._hold_timer is not None:
+            self._hold_timer.cancel()
+            self._hold_timer = None
+        if on and self.busy:
+            self._free.clear()
+            self.desk.hold(True)
+            self._hold_timer = asyncio.get_running_loop().call_later(self.settings.hold_limit_s, self.hold, False)
+        else:
+            self._free.set()
+            self.desk.hold(False)
+
+    async def close(self) -> None:
+        self.stop()
+        if self._task is not None:
+            await asyncio.wait({self._task}, timeout=5)
+        self._hands.shutdown(wait=False, cancel_futures=True)
+
+    async def wait(self) -> None:
+        while self.busy:
+            assert self._task is not None
+            await asyncio.wait({self._task})
+
+    # ================================================================== interruptions
+    def _on_instruction(self, ins: Instruction) -> None:
+        self.ui.heard(ins)
+        if ins.kind == "stop":
+            self.stop()
+        elif ins.kind == "pause":
+            self.pause()
+        elif ins.kind == "resume":
+            self.resume()
+        elif ins.kind != "after":
+            self._break()
+            self._news.set()
+            self.resume()
+
+    def _break(self) -> None:
+        self._interrupt.set()
+        self.desk.abort()
+
+    def _taken_from_thread(self, t: Takeover) -> None:
+        self.desk.abort()
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._on_taken, t)
+
+    def _on_taken(self, t: Takeover) -> None:
+        if self.busy and not self._stopping:
+            self._taken = t
+            self._go.clear()
+            self._break()
+            self.ui.state("taken", t.message)
+
+    async def _race(self, work: Awaitable[T]) -> T:
+        """Await something that may be dropped the moment the user interrupts."""
+        task, brk = asyncio.ensure_future(work), asyncio.ensure_future(self._interrupt.wait())
+        try:
+            await asyncio.wait({task, brk}, return_when=asyncio.FIRST_COMPLETED)
+            if self._interrupt.is_set() or not task.done():
+                raise Interrupted
+            return task.result()
+        finally:
+            brk.cancel()
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task}, timeout=1)
+
+    async def _do(self, fn: Callable[..., T], *args: Any, **kw: Any) -> T:
+        """Run blocking desktop work in the one thread that owns the hands."""
+        return await asyncio.get_running_loop().run_in_executor(self._hands, partial(fn, *args, **kw))
+
+    async def _clear_to_go(self) -> None:
+        while True:
+            if self._stopping:
+                raise Stopped(self._stopping)
+            if not self._go.is_set():
+                await self._go.wait()
+            elif not self._free.is_set() and not self._interrupt.is_set():
+                await self._race_quietly(self._free.wait())
+            else:
+                break
+        self._interrupt.clear()
+        if self.desk.cancelled:
+            await self._do(self.desk.resume)
+
+    async def _race_quietly(self, work: Awaitable[Any]) -> None:
+        try:
+            await self._race(work)
+        except Interrupted:
+            pass
+
+    # ================================================================== a task from start to end
+    def _start(self, goal: str, source: str) -> None:
+        self._stopping, self._taken, self._remark, self._plan = "", None, "", None
+        self._interrupt.clear()
+        self._go.set()
+        self._guide_once = bool(_WHERE.search(goal)) and not _DO_IT.search(goal)
+        self._task = asyncio.ensure_future(self._run(goal, source))
+
+    async def _run(self, goal: str, source: str) -> None:
+        self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
+        self.gate.new_task()
+        await self._do(self.desk.begin_task)
+        self.desk.monitor.start()
+        self.ui.task(goal, "running")
+        out = Outcome("failed", "")
+        try:
+            handled = await self._shortcut(goal) if self.skills is not None else None
+            out = handled if handled is not None else await self._work(goal)
+        except Stopped as exc:
+            out = Outcome("stopped", str(exc))
+        except Interrupted:
+            out = Outcome("stopped", self._stopping or "已停下")
+        except ModelError as exc:
+            out = Outcome("failed", str(exc))
+        except OSError as exc:
+            out = Outcome("failed", str(exc) or type(exc).__name__)
+        except Exception as exc:  # noqa: BLE001 - a bug must not take the whole program down
+            print(f"[SuiSheng] Task failed: {type(exc).__name__}: {exc}", flush=True)
+            out = Outcome("failed", f"出了点意外：{type(exc).__name__}")
+            if __debug__ and isinstance(exc, AssertionError):
+                raise
+        finally:
+            await self._do(self.desk.end_task)
+            self.desk.monitor.stop()
+        self.past = [*self.past, f"{goal[:80]}（{ {'done': '完成', 'failed': '没做成', 'stopped': '中途停下'}[out.state] }{'：' + out.note[:80] if out.note else ''}）"][-3:]
+        self.ui.metrics({"tokens": dict(self.tokens)})
+        self.ui.task(goal, out.state, out.note)
+        self.ui.state("idle")
+        self.queue.drain()
+        if out.state == "stopped":
+            self.queue.clear()  # "stop" also means the things that were lined up
+        following = self.queue.next_task()
+        if following is not None:
+            self._start(following.text, following.source)
+
+    async def _shortcut(self, goal: str) -> Outcome | None:
+        """Things this computer can do without any model."""
+        try:
+            return await self.skills.handle(goal, self)
+        except Interrupted:
+            await self._clear_to_go()
+            return None  # corrected while it ran: let the model sort it out
+
+    # ------------------------------------------------------------------ the loop
+    async def _work(self, goal: str) -> Outcome:
+        model = self._model()
+        talk = self._talk = Dialogue(goal, system_prompt(normalized=model.camera.normalized, tools=self.skills.prompt() if self.skills else ""), tuple(self.past))
+        last: Observation | None = None
+        zoom: Rect | None = None
+        claim, stuck, empty, repeats, prev_sig, strong = "", 0, 0, 0, "", False
+        zooms: dict[tuple[int, int], int] = {}
+        for turn in range(1, 10_000):
+            try:
+                await self._clear_to_go()
+                self._steering(talk)
+                if turn > self.settings.max_turns * (1 + repeats // 1000) and not await self._go_on(f"已经做了 {turn - 1} 轮，还没有完成"):
+                    return Outcome("stopped", "步骤太多，先停下了")
+                if self.settings.token_limit and self.tokens["in"] + self.tokens["out"] > self.settings.token_limit:
+                    if not await self._go_on(f"这个任务已经用了 {self.tokens['in'] + self.tokens['out']} 个 token，到了你设的上限"):
+                        return Outcome("stopped", "到了用量上限，先停下了")
+                    self.settings = replace(self.settings, token_limit=self.settings.token_limit * 2)
+                obs = await self._observe(zoom)
+                zoom = None
+                verdict = Verdict("ok")
+                if last is not None and (self._steps or self._raw):
+                    obs, verdict = await self._effect(last, obs)
+                    talk.add("\n".join(self._raw), self._result(self._steps, verdict))
+                    sig = signature(self._steps)
+                    repeats = repeats + 1 if sig and sig == prev_sig else 0
+                    prev_sig = sig
+                    bad = verdict.stuck or repeats >= 2 or any(not s.ok for s in self._steps)
+                    stuck = stuck + 1 if bad else 0
+                    if stuck >= 5:
+                        return Outcome("failed", f"换了几种办法还是不行，卡在：{next((s.text for s in reversed(self._steps) if s.cmd.verb in EFFECT), '看不懂的画面')}")
+                self._steps, self._raw = [], []
+                remarks = [self._remark] if self._remark else []
+                self._remark = ""
+                if claim:
+                    remarks.append("你刚才说已经完成。请看图确认：确实达成就输出 done，否则接着做。")
+                if empty:
+                    remarks.append("上一次没有给出可以执行的动作。目标达成就输出 done，否则给出下一步。")
+                if stuck >= 2:
+                    remarks.append("已经几次没有效果了，请换一种完全不同的办法。")
+                hard = stuck >= 2 or strong
+                mode = self._mode(obs)
+                rule = GUIDE_RULE if mode == "guide" else PLAN_RULE if mode == "plan" and self._plan is None else ""
+                extra: tuple[Shot, ...] = (replace(last.shots[0], name="before"),) if hard and last is not None and last.shots and last.policy == "send" else ()
+                request = talk.request(obs, rule=rule, remark="\n".join(remarks), mode=mode, think=hard, extra=extra)
+                last, claim, strong = obs, "", False
+                end = await self._turn(talk, request, obs, mode, hard)
+                talk.seen()
+                acted = [s for s in self._steps if s.cmd.verb in EFFECT]
+                empty = 0 if acted or end.kind or self._raw else empty + 1
+                if empty >= 3:
+                    return Outcome("failed", "模型没有给出可以执行的动作，可以换一个模型试试")
+                if end.kind == "done":
+                    if all(s.sure for s in acted):
+                        return self._finish(end.text, "done")
+                    claim = end.text or "done"
+                elif end.kind == "fail":
+                    return self._finish(end.text or "没有做成", "failed")
+                elif end.kind == "ask":
+                    await self._answer(talk, end.text)
+                elif end.kind == "plan":
+                    if not await self._approve(end.text, obs):
+                        return Outcome("stopped", "计划没有执行")
+                elif end.kind == "zoom" and end.box is not None:
+                    key = (end.box[0] // 80, end.box[1] // 80)
+                    zooms[key] = zooms.get(key, 0) + 1
+                    if zooms[key] > self.settings.max_zooms:
+                        self._remark = "这里已经放大过两次了。还是看不清就用 ask 问用户。"
+                    else:
+                        zoom = end.box
+                elif end.kind == "escalate":
+                    strong = True
+                if acted:
+                    await self._settle(acted[-1])
+            except Interrupted:
+                if self._stopping:
+                    raise Stopped(self._stopping) from None
+                if last is not None and (self._raw or self._steps):
+                    talk.add("\n".join(self._raw), self._result(self._steps, Verdict("ok"), cut=True))
+                self._steps, self._raw, claim = [], [], ""
+        return Outcome("failed", "")
+
+    def _finish(self, text: str, state: str) -> Outcome:
+        if text:
+            self.ui.say(text)
+        return Outcome(state, text)
+
+    def _steering(self, talk: Dialogue) -> None:
+        self._news.clear()
+        for ins in self.queue.drain():
+            if ins.kind == "replace":
+                talk.retarget(ins.text)
+                self._plan = None
+                self._guide_once = bool(_WHERE.search(ins.text)) and not _DO_IT.search(ins.text)
+            elif ins.kind == "correct":
+                talk.correct(ins.text)
+
+    def _result(self, steps: list[Step], verdict: Verdict, *, cut: bool = False) -> str:
+        """The one or two sentences that replace the old picture in the history."""
+        bad = next((s for s in steps if not s.ok), None)
+        done = [s.text for s in steps if s.ok and s.cmd.verb in EFFECT]
+        out: list[str] = []
+        if cut:
+            out.append(f"用户打断了。已经做完：{'、'.join(done) if done else '无'}。其余没有做。")
+        elif bad is not None:
+            out.append((f"做完了：{'、'.join(done)}。" if done else "") + f"{bad.text}没有做：{bad.note or '执行失败'}。它后面的动作都没有做。")
+        out += [s.note for s in steps if s.ok and s.note]
+        if verdict.text and not cut:
+            out.append(verdict.text + "。")
+        return "\n".join(out) or "已执行。"
+
+    async def _go_on(self, why: str) -> bool:
+        return await self._choose(Card("budget", "要继续吗？", why, options=(("yes", "继续"), ("no", "停下")), timeout_s=300)) == "yes"
+
+    # ------------------------------------------------------------------ looking
+    def _mode(self, obs: Observation | None = None) -> str:
+        """The stricter of what the user chose and what this window asks for."""
+        w = self.desk.api.info(self.desk.target) if self.desk.target else None
+        mode = "guide" if self._guide_once else self.settings.mode
+        if w is not None:
+            url = obs.url if obs is not None and obs.window.hwnd == w.hwnd else ""
+            mode = stricter(mode, self.gate.rules.mode_for(w.exe, w.title, url))
+        return mode
+
+    async def _observe(self, zoom: Rect | None = None) -> Observation:
+        model = self._model()
+        self.desk.camera = model.camera
+        self.ui.state("looking")
+        t0 = time.perf_counter()
+        shield = self.desk.shield
+        obs = await self._do(self.desk.observe, local=model.local, zoom=zoom)
+        for _ in range(2):
+            if obs.policy == "send" or model.local:
+                break
+            exe, name = obs.window.exe, obs.app
+            if obs.policy == "ask":
+                pick = await self._choose(Card(
+                    "privacy", f"可以把“{name}”的画面发给 {model.name} 吗？", "AI 要看到聊天窗口才能帮你操作。密码框和卡号会先涂黑。",
+                    options=(("task", "这次可以"), ("always", "以后都可以"), ("no", "不可以")), timeout_s=120))
+            else:
+                pick = await self._choose(Card(
+                    "privacy", f"“{name}”按隐私设置不发给云端", "可以只对这个任务放行，或者改用本地模型。",
+                    options=(("task", "这次放行"), ("no", "不放行")), button_only=True, timeout_s=120))
+            if pick not in ("task", "always"):
+                raise Stopped(f"没有把“{name}”的画面发出去")
+            shield.allow_for_task(exe)
+            if pick == "always":
+                shield.settings.chats[exe] = "allow"
+                self.ui.remember("chats", dict(shield.settings.chats))
+            obs = await self._do(self.desk.observe, local=model.local, zoom=zoom)
+        self._times["see_ms"] = (time.perf_counter() - t0) * 1000
+        return obs
+
+    async def _settle(self, step: Step) -> None:
+        if self._before is None:
+            return
+        before, self._before = self._before, None
+        t0 = time.perf_counter()
+        await self._do(self.desk.settle, before, sure=step.sure)
+        self._times["settle_ms"] = (time.perf_counter() - t0) * 1000
+        if self._interrupt.is_set():
+            raise Interrupted
+
+    async def _effect(self, last: Observation, obs: Observation) -> tuple[Observation, Verdict]:
+        """Compare before and after; wait for loading, and try a dead click once more in another way."""
+        verdict = judge(last, obs, self._steps)
+        end = time.monotonic() + self.settings.loading_limit_s
+        while verdict.kind == "loading" and time.monotonic() < end:
+            self.ui.state("waiting", "还在加载")
+            seen = await self._do(self.desk.before_step)
+            await self._do(self.desk.settle, seen, react_s=2.0, max_s=3.0)
+            if self._interrupt.is_set():
+                raise Interrupted
+            obs = await self._observe()
+            verdict = judge(last, obs, self._steps)
+        acted = [s for s in self._steps if s.cmd.verb in EFFECT]
+        if verdict.stuck and acted and acted[-1] is self._steps[-1] and may_repeat(acted[-1]) and not acted[-1].cmd.args.get("mouse"):
+            step = acted[-1]
+            assert step.result is not None
+            where = await self._do(self.desk.find, step.result.name, step.result.rect)
+            if where is not None:
+                self._before = await self._do(self.desk.before_step)
+                again = await self._do(self.desk.act, replace(step.cmd, args={**step.cmd.args, "mouse": True}), where)
+                if again.ok:
+                    await self._settle(replace(step, result=again))
+                    obs = await self._observe()
+                    verdict = judge(last, obs, self._steps)
+                    if verdict.stuck:
+                        verdict = Verdict("nothing", f"{step.text}试了两种点法都没有反应")
+        return obs, verdict
+
+    # ------------------------------------------------------------------ one request to the model
+    async def _turn(self, talk: Dialogue, request: Any, obs: Observation, mode: str, hard: bool) -> TurnEnd:
+        model = self._strong() if hard and self._strong is not None else self._model()
+        parser, end, plan = StepParser(), TurnEnd(), []
+        self._before = None
+        self.ui.state("thinking")
+        t0, first = time.perf_counter(), 0.0
+        rings: list[Rect] = []
+        act_ms = 0.0
+        text: _Text | None = None
+        async with _closing(self._stream(model, request)) as pieces:
+            async for piece in pieces:
+                first = first or (time.perf_counter() - t0) * 1000
+                for ev in parser.flush() if piece is _END else parser.feed(piece):
+                    await self._hands_free()
+                    t1 = time.perf_counter()
+                    if ev.kind in ("type_start", "type_text", "type_end"):
+                        text, end = await self._text_event(ev, text, obs, mode)
+                    elif ev.kind == "cmd" and ev.cmd is not None:
+                        if ev.cmd.verb == "plan":
+                            plan.append(str(ev.cmd.args["text"]))
+                            self._raw.append(ev.cmd.raw)
+                        else:
+                            end = await self._command(ev.cmd, obs, mode, talk, rings)
+                    act_ms += (time.perf_counter() - t1) * 1000
+                    if end.kind:
+                        break
+                if end.kind:
+                    break
+        self._account(model, first, (time.perf_counter() - t0) * 1000 - act_ms, act_ms)
+        if plan and end.kind in ("", "done"):
+            return TurnEnd("plan", "\n".join(plan))
+        if rings and mode == "guide" and end.kind == "":
+            await self._watch_user(rings[-1])
+        return end
+
+    def _account(self, model: Any, first: float, model_ms: float, act_ms: float) -> None:
+        u = getattr(model, "last_usage", None) or {}
+        cached = u.get("cached") or 0
+        self.tokens["in"] += int(u.get("in") or 0)
+        self.tokens["out"] += int(u.get("out") or 0)
+        self.tokens["cached"] += int(cached)
+        self.tokens["calls"] += 1
+        self._times.update(first_ms=first, model_ms=model_ms, act_ms=act_ms)
+        self.ui.metrics({"tokens": dict(self.tokens), "times": {k: round(v) for k, v in self._times.items()}, "model": model.name})
+        self._times = {}
+
+    async def _stream(self, model: Any, request: Any) -> AsyncIterator[Any]:
+        """Text pieces as they arrive, then `_END`. One silent retry when the connection breaks before the first piece."""
+        for attempt in (1, 2):
+            agen, started = model.stream(request), False
+            try:
+                while (piece := await self._race(_next(agen))) is not _END:
+                    started = True
+                    yield piece
+                yield _END
+                return
+            except ModelError as exc:
+                if started or attempt == 2 or not exc.retry:
+                    raise
+                await self._race(asyncio.sleep(0.6))
+            finally:
+                await agen.aclose()
+
+    async def _hands_free(self) -> None:
+        """Between two steps: respect a pause, and freeze while the user is speaking."""
+        if self._interrupt.is_set():
+            raise Interrupted
+        if not self._free.is_set():
+            await self._race(self._free.wait())
+
+    # ------------------------------------------------------------------ steps
+    def _note(self, step: Step, raw: str) -> TurnEnd:
+        self._steps.append(step)
+        self._raw.append(raw)
+        self.ui.step(step.text, "ok" if step.ok else "failed", step.result.rect if step.result else None)
+        return TurnEnd() if step.ok else TurnEnd("failed", step.note)
+
+    async def _command(self, cmd: ActionCommand, obs: Observation, mode: str, talk: Dialogue, rings: list[Rect]) -> TurnEnd:
+        verb, text = cmd.verb, str(cmd.args.get("text") or "")
+        if verb in ("say", "note", "noop"):
+            self._raw.append(cmd.raw)
+            if verb == "say":
+                self.ui.say(text)
+            elif verb == "note":
+                talk.notes.append(text)
+            return TurnEnd()
+        if verb in ("done", "fail", "ask", "escalate"):
+            self._raw.append(cmd.raw)
+            return TurnEnd(verb, text)
+        if verb == "annotate" or (mode == "guide" and verb in POINTER):
+            return await self._annotate(cmd, rings)
+        if verb == "zoom_in":
+            box = await self._do(self.desk.zoom_box, cmd.args)
+            self._raw.append(cmd.raw)
+            return TurnEnd("zoom", box=box) if box is not None else TurnEnd("failed", "没有这个位置")
+        if self._before is not None and self._steps:
+            await self._between()
+            if popped := await self._do(self.desk.surprise):
+                return self._note(Step(cmd, describe(cmd, Target(), Scene()), False, popped), cmd.raw)
+        return self._note(await self._perform(cmd, obs), cmd.raw)
+
+    async def _between(self) -> None:
+        """A short look between two steps of a batch."""
+        before, self._before = self._before, None
+        await self._do(self.desk.settle, before, more=True, sure=self._steps[-1].sure)
+        if self._interrupt.is_set():
+            raise Interrupted
+
+    async def _perform(self, cmd: ActionCommand, obs: Observation) -> Step:
+        """One action with everything that has to be checked before it."""
+        where = await self._do(self.desk.locate, cmd.args) if cmd.verb in POINTER | {"type", "fill", "scroll", "move"} else Located(code="none")
+        scene = await self._do(self.desk.scene)
+        text = describe(cmd, where.target, scene)
+        refused, decision = await self._permit(cmd, where, scene, obs)
+        if refused:
+            return Step(cmd, text, False, refused)
+        if where.code in ("gone", "changed", "mismatch"):
+            return Step(cmd, text, False, where.note)
+        self.ui.state("acting", text)
+        self._before = await self._do(self.desk.before_step)
+        if cmd.verb in ("open_app", "open_url", "tool", "run_shell"):
+            res, note = await self._skill(cmd)
+        else:
+            res, note = await self._do(self.desk.act, cmd, where if where.code != "none" else None), ""
+        if self._interrupt.is_set() and not res.ok:
+            raise Interrupted
+        return Step(cmd, text, res.ok, note or res.note, res, decision.category if decision else "")
+
+    async def _permit(self, cmd: ActionCommand, where: Located, scene: Scene, obs: Observation) -> tuple[str, Decision | None]:
+        """Mode, plan and confirmation. Returns a reason when the action must not happen."""
+        if blocked := self.gate.mode_block(cmd, self._mode(obs), approved=self._plan is not None):
+            return blocked, None
+        decision = self.gate.decide(cmd, where.target, scene)
+        if decision.allowed and cmd.verb == "tool" and self.skills is not None:
+            decision = await self._do(self.skills.rule, str(cmd.args["name"]), dict(cmd.args.get("params") or {}))
+        if decision.allowed and self._plan is not None and self._mode(obs) == "plan" and (self._plan.each or not self._plan.covers(cmd, where.target)):
+            detail = describe(cmd, where.target, scene)
+            decision = Decision("ask", "step" if self._plan.each else "offplan", "执行这一步吗？" if self._plan.each else "这一步不在计划里，要执行吗？", detail)
+        if decision.allowed:
+            return "", decision
+        if decision.verdict == "deny":
+            return decision.reason or "这个操作不允许", decision
+        if not await self.confirm(decision, scene):
+            return "用户没有同意", decision
+        if where.point is not None and where.code == "ok":  # look again: the screen may have changed while the card was open
+            now = await self._do(self.desk.recheck, where)
+            if now.code != "ok" or now.target.name != where.target.name:
+                return "等你确认的时候画面变了，这一步没有执行", decision
+        return "", decision
+
+    async def confirm(self, decision: Decision, scene: Scene) -> bool:
+        options = (("yes", "允许"), *((("task", "这次任务里都允许"),) if decision.rememberable else ()), ("no", "拒绝"))
+        pick = await self._choose(Card("confirm", decision.title, decision.detail, options=options, button_only=decision.button_only))
+        if pick == "task":
+            self.gate.remember(decision.category, scene)
+        return pick in ("yes", "task")
+
+    async def _choose(self, card: Card) -> str:
+        """Show a card. Reaching for its buttons must not count as taking over the mouse."""
+        self.desk.monitor.disarm()
+        self.ui.state("asking", card.title)
+        return await self._race(self.ui.choose(card))
+
+    # -- text that is still being generated
+    async def _text_event(self, ev: StepEvent, text: _Text | None, obs: Observation, mode: str) -> tuple[_Text | None, TurnEnd]:
+        if ev.kind == "type_start":
+            assert ev.cmd is not None
+            if self._before is not None and self._steps:
+                await self._between()
+                if popped := await self._do(self.desk.surprise):
+                    return None, self._note(Step(ev.cmd, "输入文字", False, popped), ev.cmd.raw)
+            text = _Text(ev.cmd)
+            exe = self.desk.api.info(self.desk.target).exe if self.desk.target else ""
+            if self.gate.level == "every" or exe in TERMINAL_EXES or (self._plan is not None and mode == "plan") or self.gate.mode_block(ev.cmd, self._mode(obs), approved=self._plan is not None):
+                return text, TurnEnd()  # has to be judged as a whole
+            where = await self._do(self.desk.locate, ev.cmd.args)
+            self._before = await self._do(self.desk.before_step)
+            self.ui.state("acting", "输入文字")
+            begun = await self._do(self.desk.type_begin, ev.cmd.verb, ev.cmd.args, where)
+            if not begun.ok:
+                return None, self._typed(replace(ev.cmd, args={**ev.cmd.args, "text": ""}), begun)
+            text.live = True
+            return text, TurnEnd()
+        if text is None:
+            return None, TurnEnd()
+        if ev.kind == "type_text":
+            if text.live and (bad := await self._do(self.desk.type_push, ev.text)) is not None:
+                await self._do(self.desk.type_end)
+                return None, self._typed(replace(text.cmd, args={**text.cmd.args, "text": ev.text}), bad)
+            return text, TurnEnd()
+        assert ev.cmd is not None
+        if text.live:
+            return None, self._typed(ev.cmd, await self._do(self.desk.type_end))
+        return None, self._note(await self._perform(ev.cmd, obs), ev.cmd.raw)
+
+    def _typed(self, cmd: ActionCommand, res: ActResult) -> TurnEnd:
+        if not res.ok and self._interrupt.is_set():
+            raise Interrupted
+        return self._note(Step(cmd, describe(cmd, Target(res.name), Scene()), res.ok, res.note, res), cmd.raw)
+
+    # -- programs, web pages, tools
+    async def _skill(self, cmd: ActionCommand) -> tuple[ActResult, str]:
+        if self.skills is None:
+            return ActResult(False, "unsupported", "没有这个工具"), ""
+        if cmd.verb in ("tool", "run_shell"):
+            res = await self._race(self.skills.run(cmd))
+            return ActResult(res.ok, "ok" if res.ok else "error", "" if res.ok else res.text, how="tool", verify="ok" if res.ok else "unknown"), res.text if res.ok else ""
+        return await self.launch(cmd.verb, str(cmd.args.get("text") or "")), ""
+
+    async def launch(self, verb: str, text: str) -> ActResult:
+        """Start or switch to a program or page and wait for its window."""
+        known = {w.hwnd for w in await self._do(self.desk.api.windows)}
+        start = await self._do(self.skills.launch, verb, text)
+        if not start.ok:
+            return ActResult(False, "error", start.note)
+        w = await self._do(self.desk.wait_window, known, start.wanted, timeout=start.timeout_s)
+        if self._interrupt.is_set():
+            raise Interrupted
+        return ActResult(True, how=verb, verify="ok" if w else "unknown", note="" if w else "已经启动，但还没看到窗口", name=text)
+
+    # ------------------------------------------------------------------ drawing, asking, planning
+    async def _annotate(self, cmd: ActionCommand, rings: list[Rect]) -> TurnEnd:
+        a = cmd.args
+        if a.get("shape") == "clear":
+            self.ui.annotate("clear", None)
+            return TurnEnd()
+        where = await self._do(self.desk.locate, a)
+        if where.point is None:
+            return self._note(Step(cmd, "圈出位置", False, where.note or "没有这个位置"), cmd.raw)
+        rect = where.control.rect if where.control else await self._do(self.desk.box_around, where.point, a)
+        rings.append(rect)
+        text = str(a.get("text") or "") or (f"点这里：{where.target.name}" if where.target.name else "点这里") if cmd.verb != "annotate" or a.get("text") else ""
+        self.ui.annotate(str(a.get("shape") or "circle"), rect, text, len(rings))
+        self._raw.append(cmd.raw)
+        self._steps.append(Step(cmd, f"圈出“{where.target.name or text}”"))
+        return TurnEnd()
+
+    async def _watch_user(self, rect: Rect) -> None:
+        """Guide mode: the user does the step. A wrong click only gets a hint."""
+        self.ui.state("your_turn", "点圈出来的地方")
+        while True:
+            how = await self._do(self.desk.wait_user, rect)
+            if self._interrupt.is_set() or how == "cancelled":
+                raise Interrupted
+            if how == "miss":
+                self.ui.state("your_turn", "不是这里，请点圈出来的地方")
+                continue
+            if how == "timeout":
+                raise Stopped("等了很久没有动静，先停下了")
+            break
+        self.ui.annotate("clear", None)
+        self._remark = "用户已经点了你圈的地方。" if how == "hit" else "画面已经变了，用户可能自己操作了。"
+        await self._do(self.desk.settle, await self._do(self.desk.before_step), react_s=0.5)
+
+    async def _answer(self, talk: Dialogue, question: str) -> None:
+        self.ui.ask(question or "请再说清楚一点")
+        self.ui.state("asking", question)
+        self.desk.monitor.disarm()
+        if not self.queue.pending():
+            try:
+                await asyncio.wait_for(self._news.wait(), self.settings.answer_limit_s)
+            except TimeoutError:
+                raise Stopped("没有等到回答，先停下了") from None
+        if self._stopping:
+            raise Stopped(self._stopping)
+        self._remark = f"（上面是用户对“{question}”的回答）"
+
+    async def _approve(self, plan: str, obs: Observation) -> bool:
+        lines = tuple(ln for ln in plan.splitlines() if ln.strip())
+        first = next((p for ln in lines if len(p := [x.strip() for x in ln.split("|")]) > 1 and p[1]), None)
+        if first is not None:
+            where = await self._do(self.desk.find, first[1], None)
+            if where is not None and where.control is not None:
+                self.ui.annotate("circle", where.control.rect, "第一步", 1)
+        pick = await self._choose(Card(
+            "plan", "按这个计划做吗？", app_name(obs.window), tuple(_plan_text(ln) for ln in lines), (("all", "全部执行"), ("each", "逐步确认"), ("no", "取消")), timeout_s=600))
+        self.ui.annotate("clear", None)
+        if pick not in ("all", "each"):
+            return False
+        self._plan = PlanGuard(lines, each=pick == "each")
+        self._remark = "用户同意了计划，现在按计划执行。"
+        return True
+
+
+@dataclass
+class _Text:
+    cmd: ActionCommand
+    live: bool = False
+    parts: list[str] = field(default_factory=list)
+
+
+def _plan_text(line: str) -> str:
+    verb, goal, content = [p.strip() for p in (line.split("|") + ["", ""])[:3]]
+    return " ".join(x for x in (verb, f"“{goal}”" if goal else "", f"：{content}" if content else "") if x) if "|" in line else line.strip()
+
+
+async def _next(agen: Any) -> Any:
+    try:
+        return await anext(agen)
+    except StopAsyncIteration:
+        return _END
+
+
+class _closing:  # noqa: N801 - `contextlib.aclosing` for generators that may already be running down
+    def __init__(self, gen: Any) -> None:
+        self.gen = gen
+
+    async def __aenter__(self) -> Any:
+        return self.gen
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.gen.aclose()
+
+
+__all__ = ["Card", "Interrupted", "ModelError", "Outcome", "Pilot", "PilotSettings", "PilotUI", "PlanGuard", "Stopped", "sensitivity"]

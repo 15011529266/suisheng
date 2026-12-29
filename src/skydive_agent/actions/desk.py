@@ -95,6 +95,7 @@ class Observation:
     complete: bool = True
     controls: tuple[Control, ...] = field(default=(), repr=False)
     scrollers: tuple[Control, ...] = field(default=(), repr=False)
+    texts: frozenset[str] = field(default=frozenset(), repr=False)  # everything readable, to describe what changed
     luma: np.ndarray | None = field(default=None, repr=False, compare=False)
     at: float = 0.0
 
@@ -140,10 +141,11 @@ class Desk:
         self.shield, self.camera, self.own_windows = shield or Shield(), camera or Camera(), own_windows
         self.on_event, self._uipi, self._clock, self._sleep, self.stable_s = on_event, uipi, clock, sleep, stable_s
         self._cancel = threading.Event()
+        self._held = threading.Event()
         self.monitor = TakeoverMonitor(api, on_takeover, clock=clock, own_foreground=lambda: api.foreground_hwnd() in set(own_windows()))
-        self.hands = Hands(api, self.monitor, self._cancel.is_set, sleep)
+        self.hands = Hands(api, self.monitor, self._stopped, sleep)
         self.guard = FocusGuard(api, own_windows=own_windows, peer_probe=self._header, same_peer=self._same_header)
-        self.writer = TextWriter(self.hands, self.guard, ClipboardLoan(board) if board is not None else None, cancelled=self._cancel.is_set, sleep=sleep)
+        self.writer = TextWriter(self.hands, self.guard, ClipboardLoan(board) if board is not None else None, cancelled=self._stopped, sleep=sleep)
         self.background = Background(locator, api)
         self.obs: Observation | None = None
         self.target = 0  # window the task works on
@@ -179,6 +181,15 @@ class Desk:
     def abort(self) -> None:
         """Stop whatever is being typed or clicked right now. Callable from any thread."""
         self._cancel.set()
+
+    def hold(self, on: bool) -> None:
+        """Freeze the hands while the user is speaking; `False` lets them go on where they stopped."""
+        self._held.set() if on else self._held.clear()
+
+    def _stopped(self) -> bool:
+        while self._held.is_set() and not self._cancel.is_set():
+            self._sleep(0.01)
+        return self._cancel.is_set()
 
     def resume(self) -> None:
         self._cancel.clear()
@@ -343,6 +354,7 @@ class Desk:
             0, w, 0, tuple(marks), tuple(shots), focus, scan.url, self._others(w.hwnd), self._peer_name(w, lines) if chat else "", policy, masked,
             readable=is_readable, loading=self._is_loading(scan, lines), complete=scan.complete, controls=tuple(items),
             scrollers=tuple(c for c in scan.controls if "scroll" in c.can and c.ref is not None), luma=picture,
+            texts=frozenset(t[:80] for t in [*(c.name for c in scan.controls), *(c.value for c in scan.controls), *(ln.text for ln in lines)] if t.strip()),
         )
 
     def _zoom_marks(self, marks: list[Mark], img: np.ndarray, rect: Rect, box: Rect) -> list[Mark]:
@@ -478,6 +490,42 @@ class Desk:
                 return Located((px, py), text, code="mismatch", note=f"那个位置写着“{text.name}”，不是“{name}”")
             return Located((px, py), text)
         return Located((px, py), at if at is not None and at.editable else None)
+
+    def find(self, name: str, rect: Rect | None = None) -> Located | None:
+        """A control by its name in the newest picture, the one closest to `rect` when there are several."""
+        if self.obs is None or not name:
+            return None
+        hits = find_by_name(self.obs.controls, name, at_least=0.85)
+        if rect is not None:
+            hits.sort(key=lambda h: abs(h[1].rect[0] - rect[0]) + abs(h[1].rect[1] - rect[1]))
+        return self._follow(hits[0][1], self.obs) if hits else None
+
+    def recheck(self, where: Located) -> Located:
+        """The same target again, after time has passed."""
+        if self.obs is None:
+            return Located(code="gone")
+        if where.control is not None:
+            return self._follow(where.control, self.obs)
+        x, y = where.point or (0, 0)
+        same = not self._looks_different((x - 24, y - 24, x + 24, y + 24), self.obs)
+        return where if same else replace(where, code="changed", note="那里的画面变了")
+
+    def box_around(self, point: tuple[int, int], args: dict[str, Any]) -> Rect:
+        """Area for a drawing at bare coordinates: the size the model gave, or a small default."""
+        shot = self.obs.shots[-1] if self.obs and self.obs.shots else None
+        if shot is not None and args.get("w") and args.get("h"):
+            unit = (1000, 1000) if self.camera.normalized else shot.size
+            w, h = float(args["w"]) * (shot.rect[2] - shot.rect[0]) / unit[0], float(args["h"]) * (shot.rect[3] - shot.rect[1]) / unit[1]
+        else:
+            w = h = 44 * self.api.dpi_scale(*point)
+        return int(point[0] - w / 2), int(point[1] - h / 2), int(point[0] + w / 2), int(point[1] + h / 2)
+
+    def surprise(self) -> str:
+        """Between two steps: did a window come up that the model has not seen?"""
+        fg = self.api.foreground_hwnd()
+        if self.obs is None or not fg or fg in (self.target, self.obs.foreground) or fg in self._own():
+            return ""
+        return f"弹出了“{self.api.info(fg).label}”，先看一眼"
 
     def scene(self) -> Scene:
         """Facts for the confirmation gate, read from the computer and not from the model."""
@@ -632,6 +680,8 @@ class Desk:
 
     def _do_scroll(self, cmd: ActionCommand, where: Located) -> ActResult:
         direction, amount = str(cmd.args.get("dir") or "down"), int(cmd.args.get("amount") or 3)
+        if direction in ("top", "bottom"):
+            direction, amount = "up" if direction == "top" else "down", 60
         c = where.control
         if c is not None and self.background.scroll(c, direction, amount):
             return ActResult(True, how="scroll", verify="ok", name=c.name)
