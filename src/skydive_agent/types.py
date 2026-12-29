@@ -28,6 +28,10 @@ class ScreenFrame:
     saved_path: str | None = None
     display_bounds: tuple[int, int, int, int] | None = None
     display_id: str | int | None = None
+    # The capturing client's own frame number (`seq` is renumbered by the brain).
+    source_seq: int = 0
+    # True once the privacy shield has blacked out everything that must not leave this PC.
+    masked: bool = False
 
     @property
     def ts_str(self) -> str:

@@ -7,6 +7,7 @@ c) Shared 32K KV-cache memory (immutable system prompt + append-only timestamped
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import io
 import math
@@ -216,15 +217,8 @@ class SkyDiveRuntime:
                     draw.ellipse((cx_i - 3, cy_i - 3, cx_i + 3, cy_i + 3), fill=(255, 32, 32))
                 buf = io.BytesIO()
                 im.save(buf, format="JPEG", quality=65)
-                return ScreenFrame(
-                    jpeg_bytes=buf.getvalue(),
-                    width=w,
-                    height=h,
-                    seq=frame.seq,
-                    ts=frame.ts,
-                    mime_type="image/jpeg",
-                    display_bounds=frame.display_bounds,
-                    display_id=frame.display_id,
+                return dataclasses.replace(
+                    frame, jpeg_bytes=buf.getvalue(), width=w, height=h, mime_type="image/jpeg", saved_path=None
                 ), pt
         except Exception:
             return frame, pt
@@ -243,15 +237,8 @@ class SkyDiveRuntime:
                 im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
                 buf = io.BytesIO()
                 im.save(buf, format="JPEG", quality=jpeg_quality)
-                return ScreenFrame(
-                    jpeg_bytes=buf.getvalue(),
-                    width=im.width,
-                    height=im.height,
-                    seq=frame.seq,
-                    ts=frame.ts,
-                    mime_type="image/jpeg",
-                    display_bounds=frame.display_bounds,
-                    display_id=frame.display_id,
+                return dataclasses.replace(
+                    frame, jpeg_bytes=buf.getvalue(), width=im.width, height=im.height, mime_type="image/jpeg", saved_path=None
                 )
         except Exception:
             return frame
@@ -461,16 +448,7 @@ class SkyDiveRuntime:
     def _store_captured_frame(self, frame: ScreenFrame, label: str) -> ScreenFrame:
         """Sequence, archive, and publish a frame obtained from a pull/fresh capture source."""
         self._frame_seq += 1
-        sequenced = ScreenFrame(
-            jpeg_bytes=frame.jpeg_bytes,
-            width=frame.width,
-            height=frame.height,
-            seq=self._frame_seq,
-            ts=frame.ts,
-            mime_type=frame.mime_type,
-            display_bounds=frame.display_bounds,
-            display_id=frame.display_id,
-        )
+        sequenced = dataclasses.replace(frame, seq=self._frame_seq, saved_path=None)
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
         self._notify_frame_sync(saved, label)
@@ -730,16 +708,7 @@ class SkyDiveRuntime:
         if self._latest_frame is not None and compact.jpeg_bytes == self._latest_frame.jpeg_bytes:
             return self._latest_frame
         self._frame_seq += 1
-        sequenced = ScreenFrame(
-            jpeg_bytes=compact.jpeg_bytes,
-            width=compact.width,
-            height=compact.height,
-            seq=self._frame_seq,
-            ts=compact.ts,
-            mime_type=compact.mime_type,
-            display_bounds=compact.display_bounds,
-            display_id=compact.display_id,
-        )
+        sequenced = dataclasses.replace(compact, seq=self._frame_seq, saved_path=None)
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
         return saved
@@ -791,19 +760,7 @@ class SkyDiveRuntime:
         compacted: list[ScreenFrame] = []
         for fr in picked[:-1]:
             c = cls._downscale_frame(fr, 640, jpeg_quality=50)
-            compacted.append(
-                ScreenFrame(
-                    jpeg_bytes=c.jpeg_bytes,
-                    width=c.width,
-                    height=c.height,
-                    seq=fr.seq,
-                    ts=fr.ts,
-                    mime_type=c.mime_type,
-                    saved_path=fr.saved_path,
-                    display_bounds=fr.display_bounds,
-                    display_id=fr.display_id,
-                )
-            )
+            compacted.append(dataclasses.replace(c, saved_path=fr.saved_path))
         compacted.append(picked[-1])
         return compacted[0], compacted[1:]
 
@@ -950,16 +907,7 @@ class SkyDiveRuntime:
         elif proactive_watch and watch_frame is not None:
             compact = self._downscale_frame(watch_frame, self.cfg.agent.watch_max_edge)
             self._frame_seq += 1
-            compact = ScreenFrame(
-                jpeg_bytes=compact.jpeg_bytes,
-                width=compact.width,
-                height=compact.height,
-                seq=self._frame_seq,
-                ts=compact.ts,
-                mime_type=compact.mime_type,
-                display_bounds=compact.display_bounds,
-                display_id=compact.display_id,
-            )
+            compact = dataclasses.replace(compact, seq=self._frame_seq, saved_path=None)
             initial_frame = self.history.save_frame(compact, label="watch")
             self._latest_frame = initial_frame
         elif early_partial:

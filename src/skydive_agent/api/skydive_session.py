@@ -11,6 +11,7 @@ Quartz/AX Executor + floating Buddy/HUD overlay) directly to `SkyDiveRuntime`:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import copy
 import json
 import math
@@ -805,16 +806,7 @@ class SkydiveAppSession:
         if target != "android" and self.latest_app_frame is not None:
             f = self.latest_app_frame
             f_scaled = SkyDiveRuntime._downscale_frame(f, max_edge)
-            return ScreenFrame(
-                jpeg_bytes=f_scaled.jpeg_bytes,
-                width=f_scaled.width,
-                height=f_scaled.height,
-                seq=seq,
-                ts=f.ts,
-                mime_type=f_scaled.mime_type,
-                display_bounds=f.display_bounds,
-                display_id=f.display_id,
-            )
+            return dataclasses.replace(f_scaled, seq=seq, saved_path=None)
         can_local = (
             (target == "android")
             or (target == "macos" and sys.platform == "darwin")
@@ -1294,7 +1286,7 @@ class SkydiveAppSession:
                     w, h = im.size
             except Exception:
                 return
-            frame = ScreenFrame(jpeg_bytes=payload, width=w, height=h, seq=seq)
+            frame = ScreenFrame(jpeg_bytes=payload, width=w, height=h, seq=seq, source_seq=seq)
             self._app_frames_by_seq[seq] = frame
             if len(self._app_frames_by_seq) > 64:
                 for old_seq in sorted(self._app_frames_by_seq)[:-64]:
@@ -1439,17 +1431,7 @@ class SkydiveAppSession:
             if isinstance(raw_bounds, list) and len(raw_bounds) == 4:
                 try:
                     b_tup = (int(raw_bounds[0]), int(raw_bounds[1]), int(raw_bounds[2]), int(raw_bounds[3]))
-                    frame = ScreenFrame(
-                        jpeg_bytes=frame.jpeg_bytes,
-                        width=frame.width,
-                        height=frame.height,
-                        seq=frame.seq,
-                        ts=frame.ts,
-                        mime_type=frame.mime_type,
-                        saved_path=frame.saved_path,
-                        display_bounds=b_tup,
-                        display_id=display_id,
-                    )
+                    frame = dataclasses.replace(frame, display_bounds=b_tup, display_id=display_id)
                     if type(seq) is int:
                         self._app_frames_by_seq[seq] = frame
                     if self.latest_app_frame is not None and seq == self.latest_app_seq:
@@ -1457,17 +1439,7 @@ class SkydiveAppSession:
                 except (TypeError, ValueError):
                     pass
             elif display_id and frame.display_id != display_id:
-                frame = ScreenFrame(
-                    jpeg_bytes=frame.jpeg_bytes,
-                    width=frame.width,
-                    height=frame.height,
-                    seq=frame.seq,
-                    ts=frame.ts,
-                    mime_type=frame.mime_type,
-                    saved_path=frame.saved_path,
-                    display_bounds=frame.display_bounds,
-                    display_id=display_id,
-                )
+                frame = dataclasses.replace(frame, display_bounds=frame.display_bounds, display_id=display_id)
                 if type(seq) is int:
                     self._app_frames_by_seq[seq] = frame
                 if self.latest_app_frame is not None and seq == self.latest_app_seq:
@@ -1497,33 +1469,13 @@ class SkydiveAppSession:
                     if frame is not None and isinstance(raw_b, list) and len(raw_b) == 4:
                         try:
                             b_t = (int(raw_b[0]), int(raw_b[1]), int(raw_b[2]), int(raw_b[3]))
-                            frame = ScreenFrame(
-                                jpeg_bytes=frame.jpeg_bytes,
-                                width=frame.width,
-                                height=frame.height,
-                                seq=frame.seq,
-                                ts=frame.ts,
-                                mime_type=frame.mime_type,
-                                saved_path=frame.saved_path,
-                                display_bounds=b_t,
-                                display_id=display_id,
-                            )
+                            frame = dataclasses.replace(frame, display_bounds=b_t, display_id=display_id)
                             if self.latest_app_seq == seq_num:
                                 self.latest_app_frame = frame
                         except (TypeError, ValueError):
                             pass
                     elif frame is not None and display_id and frame.display_id != display_id:
-                        frame = ScreenFrame(
-                            jpeg_bytes=frame.jpeg_bytes,
-                            width=frame.width,
-                            height=frame.height,
-                            seq=frame.seq,
-                            ts=frame.ts,
-                            mime_type=frame.mime_type,
-                            saved_path=frame.saved_path,
-                            display_bounds=frame.display_bounds,
-                            display_id=display_id,
-                        )
+                        frame = dataclasses.replace(frame, display_bounds=frame.display_bounds, display_id=display_id)
                         if self.latest_app_seq == seq_num:
                             self.latest_app_frame = frame
                 fut.set_result(frame)

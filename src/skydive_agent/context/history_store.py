@@ -11,6 +11,7 @@ so the Slow Planner/Verifier can inspect earlier actions AND earlier screens on 
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -659,17 +660,7 @@ class HistoryStore:
             height=frame.height,
             file=rel,
         )
-        return ScreenFrame(
-            jpeg_bytes=frame.jpeg_bytes,
-            width=frame.width,
-            height=frame.height,
-            seq=frame.seq,
-            ts=frame.ts,
-            mime_type=frame.mime_type,
-            saved_path=str(fpath),
-            display_bounds=frame.display_bounds,
-            display_id=frame.display_id,
-        )
+        return dataclasses.replace(frame, saved_path=str(fpath))
 
     def log_user_input(self, text: str, *, source: str, ts: float | None = None) -> None:
         self._append_line(f"[{format_ts(ts)}] [USER:{source}] {text}")
