@@ -90,6 +90,8 @@ class AppRules:
         kind = self.kind(exe, title, url)
         if kind in ("bank", "intranet", "vault"):
             return "guide"
+        if not url_known and (exe or "").lower() in BROWSER_EXES and any("." in e and not e.strip().lower().endswith(".exe") for e in self.intranet):
+            return "guide"  # might be one of the internal sites, the address is not readable
         if (exe or "").lower() in PLAN_EXES or kind == "chat" or self._hit(self.plan, (exe or "").lower(), title, host_of(url)):
             return "plan"
         return "drive"

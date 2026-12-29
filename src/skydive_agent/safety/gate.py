@@ -11,13 +11,14 @@ from typing import Any
 
 from ..types import ActionCommand
 from .apps import BROWSER_EXES, CHAT_EXES, MAIL_EXES, TERMINAL_EXES, AppRules
+from .commands import explain, forbidden
 
-ALWAYS_ASK = frozenset({"pay", "delete", "shell"})
+ALWAYS_ASK = frozenset({"pay", "delete", "shell", "process"})
 READ_ONLY = frozenset({"say", "ask", "note", "done", "fail", "escalate", "plan", "wait", "zoom_in", "annotate", "noop"})
 _TITLES = {
     "send": "要发送吗？", "pay": "要付款吗？", "delete": "要删除吗？", "submit": "要提交吗？", "install": "要安装或运行吗？", "account": "要改动账号吗？",
     "share": "要分享出去吗？", "shell": "要运行这条命令吗？", "unknown": "要点这个位置吗？", "tool": "要使用这个工具吗？", "step": "要执行这一步吗？",
-    "offplan": "这一步不在计划里，要执行吗？", "files": "要改动这些文件吗？", "process": "要结束这个程序吗？",
+    "offplan": "这一步不在计划里，要执行吗？", "files": "要改动这些文件吗？", "process": "要结束这个程序吗？", "url": "要打开这个网址吗？", "clipboard": "可以让 AI 看剪贴板里的内容吗？",
 }
 
 # Order matters: the most serious meaning wins.
@@ -84,6 +85,7 @@ class Decision:
     reason: str = ""
     button_only: bool = False  # voice and Enter must not approve this
     rememberable: bool = False  # "allow for the rest of this task" may be offered
+    lines: tuple[str, ...] = ()  # what exactly would happen, one line each
 
     @property
     def allowed(self) -> bool:
@@ -105,11 +107,12 @@ class Gate:
     def remember(self, category: str, scene: Scene) -> None:
         self.remembered.add(f"{category}|{scene.exe}")
 
-    def _ask(self, category: str, detail: str, scene: Scene, *, reason: str = "", button_only: bool = False) -> Decision:
+    def ask(self, category: str, detail: str, scene: Scene = Scene(), *, title: str = "", lines: tuple[str, ...] = ()) -> Decision:
+        """The question for a category, unless the user has already answered it for this task."""
         if f"{category}|{scene.exe}" in self.remembered and category not in ALWAYS_ASK:
             return ALLOW
-        return Decision("ask", category, _TITLES[category], detail, reason, button_only or category in ALWAYS_ASK,
-                        rememberable=category in ("unknown", "step", "tool"))
+        return Decision("ask", category, title or _TITLES[category], detail, button_only=category in ALWAYS_ASK,
+                        rememberable=category in ("unknown", "step", "tool", "clipboard"), lines=lines)
 
     # -- modes
     def mode_block(self, cmd: ActionCommand, mode: str, *, approved: bool = False) -> str:
@@ -122,12 +125,15 @@ class Gate:
     def decide(self, cmd: ActionCommand, target: Target, scene: Scene) -> Decision:
         category, detail = self.categorize(cmd, target, scene)
         if self.level == "every" and cmd.verb not in READ_ONLY and cmd.verb not in ("scroll", "move"):
-            return self._ask(category or "step", detail or describe(cmd, target, scene), scene)
-        if not category:
+            category, detail = category or "step", detail or describe(cmd, target, scene)
+        if not category or (self.level == "never" and category not in ALWAYS_ASK):
             return ALLOW
-        if self.level == "never" and category not in ALWAYS_ASK:
-            return ALLOW
-        return self._ask(category, detail, scene)
+        if category == "shell":
+            if bad := forbidden(detail):
+                return Decision("deny", category, reason=f"这条命令{bad}，软件不会执行")
+            why = str(cmd.args.get("why") or "")
+            return self.ask(category, detail, scene, lines=(*((f"AI 的说明：{why}",) if why else ()), *explain(detail)))
+        return self.ask(category, detail, scene)
 
     def categorize(self, cmd: ActionCommand, target: Target, scene: Scene) -> tuple[str, str]:
         verb, args, exe = cmd.verb, cmd.args, scene.exe.lower()
@@ -136,7 +142,7 @@ class Gate:
         if verb == "run_shell":
             return "shell", str(args.get("command") or "")
         if verb == "tool":
-            return "", ""  # each tool carries its own rule, see skills/tools.py
+            return "", ""  # each tool carries its own rule, see skills/router.py
         where = " · ".join(x for x in (scene.title or scene.exe, scene.peer) if x)
         if verb in _CLICK_VERBS:
             if verb == "right_click":

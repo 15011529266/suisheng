@@ -207,13 +207,48 @@ class Desk:
     def front(self) -> int:
         """The window in front, looking through SuiSheng's own windows."""
         fg = self.api.foreground_hwnd()
-        if fg and fg not in self._own():
+        if fg and fg not in self._own() and not self.api.info(fg).minimized:
             self._last_fg = fg
             return fg
-        if self._last_fg and self.api.is_window(self._last_fg):
+        if self._last_fg and self.api.is_window(self._last_fg) and not self.api.info(self._last_fg).minimized:
             return self._last_fg
         own = self._own()
         return next((w.hwnd for w in self.api.windows() if w.hwnd not in own and not w.minimized), 0)
+
+    def attach(self, *, controls: bool = False) -> WindowInfo:
+        """Work on the window in front without taking a picture. `controls` reads its control tree, which also tells the address of a web page."""
+        hwnd = self.front()
+        if not hwnd:
+            raise OSError("没有找到可以操作的窗口")
+        if hwnd != self.target:
+            self.typed = ""
+        self.target, self.obs = hwnd, None
+        w = self.api.info(hwnd)
+        if controls:
+            scan = self.locator.scan(hwnd, w.exe, since=self._changed_at, budget_s=0.5)
+            self.obs = Observation(self._serial, w, self.api.foreground_hwnd(), url=scan.url, complete=scan.complete, controls=scan.controls,
+                                   scrollers=tuple(c for c in scan.controls if "scroll" in c.can), at=self._clock())
+        self.guard.arm(hwnd)
+        return w
+
+    def recall(self, obs: Observation) -> bool:
+        """Work with an earlier numbered picture again. Every target is still checked before it is touched."""
+        if not self.api.is_window(obs.window.hwnd):
+            return False
+        self.obs, self.target = obs, obs.window.hwnd
+        self.guard.arm(self.target)
+        return True
+
+    def prefetch(self) -> None:
+        """Read the controls of the window in front ahead of time, e.g. while the user is still speaking."""
+        if hwnd := self.front():
+            self.locator.prefetch(hwnd, self.api.info(hwnd).exe)
+
+    def tap(self, *keys: str) -> None:
+        """Keys that belong to no window: media keys."""
+        vks = [hit[0] for k in keys if (hit := self.api.vk_for(k))]
+        with self.monitor.program_input():
+            self.api.send(chord_events(vks))
 
     def _family(self, a: int, b: int) -> bool:
         return a == b or self.api.root_owner(a) == self.api.root_owner(b) or (self.api.info(a).pid == self.api.info(b).pid != 0)
@@ -262,8 +297,8 @@ class Desk:
         note = "窗口有一部分被别的窗口挡住了" if hidden > 0.05 * area(rect) else ""
         return img, [o.rect for o in above], note
 
-    def observe(self, *, local: bool = False, zoom: Rect | None = None, budget_s: float = 1.2, desktop: bool = False) -> Observation:
-        """Look at the current window. `local` pictures stay on this computer and are not masked."""
+    def observe(self, *, local: bool = False, zoom: Rect | None = None, budget_s: float = 1.2, desktop: bool = False, pictures: bool = True) -> Observation:
+        """Look at the current window. `local` pictures stay on this computer and are not masked; `pictures=False` only reads."""
         hwnd, note = self._choose()
         if not hwnd:
             raise OSError("没有找到可以操作的窗口")
@@ -289,7 +324,7 @@ class Desk:
                 img = again
                 break
         focus = next((c for c in scan.controls if c.focused and c.type not in ("window", "pane")), None) or self.locator.focused()
-        obs = self._compose(w, rect, img, scan, lines, focus, policy, foreign, local, zoom, desktop)
+        obs = self._compose(w, rect, img, scan, lines, focus, policy, foreign, local, zoom, desktop, pictures)
         self._serial += 1
         self.obs = replace(obs, id=self._serial, foreground=self.api.foreground_hwnd(), note="；".join(x for x in (note, cover_note) if x), at=self._clock())
         self.guard.arm(hwnd)
@@ -317,7 +352,7 @@ class Desk:
         return out
 
     def _compose(self, w: WindowInfo, rect: Rect, img: np.ndarray, scan: Scan, lines: list[TextLine], focus: Control | None, policy: str,
-                 foreign: list[Rect], local: bool, zoom: Rect | None, desktop: bool) -> Observation:
+                 foreign: list[Rect], local: bool, zoom: Rect | None, desktop: bool, pictures: bool = True) -> Observation:
         picture = luma(img)
         is_readable = readable(scan.controls, rect)
         items = merge(scan.controls, lines if not is_readable else (), rect)
@@ -337,7 +372,7 @@ class Desk:
                 img[:] = 0
                 marks, masked = [], masked + 1
         shots: list[Shot] = []
-        if policy != "ask":
+        if policy != "ask" and pictures:
             shots.append(self.camera.window(img, rect, marks))
             scale = shots[0].size[0] / max(1, rect[2] - rect[0])
             box = zoom or (dense_area(marks, rect, scale) if policy == "send" else None)
@@ -421,8 +456,12 @@ class Desk:
     def locate(self, args: dict[str, Any]) -> Located:
         """Turn a mark number or picture coordinates into a real position, checked against the screen."""
         obs = self.obs
+        if not args.keys() & {"target", "control", "x"}:
+            return Located(code="none")
         if obs is None:
             return Located(code="gone", note="还没有看过屏幕")
+        if isinstance(args.get("control"), Control):  # found by name on this computer
+            return self._follow(args["control"], obs)
         if "target" in args:
             m = obs.mark(int(args["target"]))
             return self._follow(m.control, obs) if m else Located(code="gone", note=f"这张图上没有编号 @{args['target']}")

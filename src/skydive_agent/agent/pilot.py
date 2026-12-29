@@ -21,7 +21,7 @@ from ..actions.screen_feed import Rect
 from ..actions.step_parser import StepEvent, StepParser
 from ..actions.takeover import Takeover
 from ..safety.apps import TERMINAL_EXES, stricter
-from ..safety.gate import Decision, Gate, Scene, Target, describe, sensitivity
+from ..safety.gate import READ_ONLY, Decision, Gate, Scene, Target, describe, sensitivity
 from ..types import ActionCommand
 from .dialogue import GUIDE_RULE, PLAN_RULE, Dialogue, system_prompt
 from .progress import EFFECT, POINTER, Step, Verdict, judge, may_repeat, signature
@@ -31,7 +31,16 @@ T = TypeVar("T")
 _END = object()
 _WHERE = re.compile(r"在哪|哪里|哪儿|什么地方|怎么(?:弄|设|做|用|找|打开|关|改|加|调|切|开|操作|进|才能)|如何|教我|教教我|指给我|指一下|圈出来|where is|how (?:do|can|to)", re.I)
 _DO_IT = re.compile(r"帮我|给我(?!指|圈|看)|替我|请你?(?:把|打开|点)|直接")
+# "在哪" inside a message or a search is content, not a question to us.
+_TELLS = re.compile(r"^(?:[给跟向].{1,16}?(?:发|说|留|回|讲)|告诉|问(?!题)|回复|搜(?:索|一下)|查(?:一下|询)|输入(?!法|框)|写(?:一|个|封|上)|发(?:消息|邮件|微信|给)|翻译|把)")
 BACK_AFTER_TAKEOVER = "用户刚才自己动手操作过，画面可能和之前不同，请按现在的画面继续。"
+REFUSED = "用户没有同意"
+NO_WINDOW = frozenset({"tool", "run_shell", "open_app", "open_url", "wait"})  # do not depend on what is on the screen
+
+
+def asks_where(goal: str) -> bool:
+    """Does the user want to be shown something instead of having it done?"""
+    return bool(_WHERE.search(goal)) and not _DO_IT.search(goal) and not _TELLS.match(goal.strip())
 
 
 class Interrupted(Exception):
@@ -54,7 +63,7 @@ class ModelError(RuntimeError):
 class Card:
     """A question with buttons. It never takes the focus and never listens to the Enter key."""
 
-    kind: str  # confirm | plan | privacy | budget
+    kind: str  # confirm | plan | privacy | budget | pick
     title: str
     detail: str = ""
     lines: tuple[str, ...] = ()
@@ -72,6 +81,7 @@ class PilotUI:
     def ask(self, question: str) -> None: ...
     def task(self, title: str, state: str, note: str = "") -> None: ...
     def annotate(self, shape: str, rect: Rect | None, text: str = "", number: int = 0) -> None: ...
+    def numbers(self, items: list[tuple[int, Rect]]) -> None: ...  # an empty list hides them
     def heard(self, ins: Instruction) -> None: ...
     def metrics(self, data: dict[str, Any]) -> None: ...
     def remember(self, key: str, value: Any) -> None: ...
@@ -111,10 +121,14 @@ class PlanGuard:
 
     lines: tuple[str, ...]
     each: bool = False  # ask before every step
+    all: bool = False  # the user asked for this one action word for word
 
     def covers(self, cmd: ActionCommand, target: Target) -> bool:
-        if cmd.verb in ("scroll", "move", "open_app"):
+        if self.all or cmd.verb in READ_ONLY or cmd.verb in ("scroll", "move", "open_app"):
             return True
+        if cmd.verb in ("tool", "open_url"):
+            key = str(cmd.args.get("name") or "") if cmd.verb == "tool" else re.sub(r"^https?://(?:www\.)?|[/?#].*$", "", str(cmd.args.get("text") or ""))
+            return bool(key) and any(key.lower() in ln.lower() for ln in self.lines)
         parts = [[p.strip() for p in (ln.split("|") + ["", ""])[:3]] for ln in self.lines]
         text, keys = str(cmd.args.get("text") or ""), "+".join(map(str, cmd.args.get("keys") or []))
         for _verb, goal, content in parts:
@@ -135,7 +149,7 @@ class Pilot:
         self.skills, self.settings = skills, settings or PilotSettings()
         self.queue = SteeringQueue(self._on_instruction)
         self.past: list[str] = []
-        self._hands = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hands")
+        self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hands")
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
         self._interrupt, self._go, self._news = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -165,6 +179,18 @@ class Pilot:
     def paused(self) -> bool:
         return not self._go.is_set()
 
+    @property
+    def dictating(self) -> bool:
+        return self.skills is not None and self.skills.dictating
+
+    async def prepare(self) -> None:
+        """The user is about to say something: get everything ready in the meantime."""
+        if not self.busy:
+            await self.do(self.desk.prefetch)
+            warm = getattr(self._model(), "warm_up", None)
+            if warm is not None:
+                await warm()
+
     async def submit(self, text: str, *, source: str = "text") -> None:
         """A sentence from the user. Starts a task, or steers the one that is running."""
         self._loop = asyncio.get_running_loop()
@@ -173,6 +199,9 @@ class Pilot:
             self.hold(False)
             return
         if self.busy:
+            if self.dictating:
+                self.skills.dictated(text, source, self)
+                return
             if classify(text)[0] == "correct" and self.skills is not None and await self.skills.aside(text, self):
                 self.hold(False)  # volume, media keys: does not concern the task
                 return
@@ -211,7 +240,7 @@ class Pilot:
         if self._hold_timer is not None:
             self._hold_timer.cancel()
             self._hold_timer = None
-        if on and self.busy:
+        if on and self.busy and not self.dictating:
             self._free.clear()
             self.desk.hold(True)
             self._hold_timer = asyncio.get_running_loop().call_later(self.settings.hold_limit_s, self.hold, False)
@@ -223,7 +252,7 @@ class Pilot:
         self.stop()
         if self._task is not None:
             await asyncio.wait({self._task}, timeout=5)
-        self._hands.shutdown(wait=False, cancel_futures=True)
+        self._thread.shutdown(wait=False, cancel_futures=True)
 
     async def wait(self) -> None:
         while self.busy:
@@ -260,7 +289,7 @@ class Pilot:
             self._break()
             self.ui.state("taken", t.message)
 
-    async def _race(self, work: Awaitable[T]) -> T:
+    async def race(self, work: Awaitable[T]) -> T:
         """Await something that may be dropped the moment the user interrupts."""
         task, brk = asyncio.ensure_future(work), asyncio.ensure_future(self._interrupt.wait())
         try:
@@ -274,9 +303,9 @@ class Pilot:
                 task.cancel()
                 await asyncio.wait({task}, timeout=1)
 
-    async def _do(self, fn: Callable[..., T], *args: Any, **kw: Any) -> T:
+    async def do(self, fn: Callable[..., T], *args: Any, **kw: Any) -> T:
         """Run blocking desktop work in the one thread that owns the hands."""
-        return await asyncio.get_running_loop().run_in_executor(self._hands, partial(fn, *args, **kw))
+        return await asyncio.get_running_loop().run_in_executor(self._thread, partial(fn, *args, **kw))
 
     async def _clear_to_go(self) -> None:
         while True:
@@ -290,11 +319,11 @@ class Pilot:
                 break
         self._interrupt.clear()
         if self.desk.cancelled:
-            await self._do(self.desk.resume)
+            await self.do(self.desk.resume)
 
     async def _race_quietly(self, work: Awaitable[Any]) -> None:
         try:
-            await self._race(work)
+            await self.race(work)
         except Interrupted:
             pass
 
@@ -303,18 +332,18 @@ class Pilot:
         self._stopping, self._taken, self._remark, self._plan = "", None, "", None
         self._interrupt.clear()
         self._go.set()
-        self._guide_once = bool(_WHERE.search(goal)) and not _DO_IT.search(goal)
+        self._guide_once = False
         self._task = asyncio.ensure_future(self._run(goal, source))
 
     async def _run(self, goal: str, source: str) -> None:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
         self.gate.new_task()
-        await self._do(self.desk.begin_task)
+        await self.do(self.desk.begin_task)
         self.desk.monitor.start()
         self.ui.task(goal, "running")
         out = Outcome("failed", "")
         try:
-            handled = await self._shortcut(goal) if self.skills is not None else None
+            handled = await self._shortcut(goal, source) if self.skills is not None else None
             out = handled if handled is not None else await self._work(goal)
         except Stopped as exc:
             out = Outcome("stopped", str(exc))
@@ -330,7 +359,7 @@ class Pilot:
             if __debug__ and isinstance(exc, AssertionError):
                 raise
         finally:
-            await self._do(self.desk.end_task)
+            await self.do(self.desk.end_task)
             self.desk.monitor.stop()
         self.past = [*self.past, f"{goal[:80]}（{ {'done': '完成', 'failed': '没做成', 'stopped': '中途停下'}[out.state] }{'：' + out.note[:80] if out.note else ''}）"][-3:]
         self.ui.metrics({"tokens": dict(self.tokens)})
@@ -343,17 +372,61 @@ class Pilot:
         if following is not None:
             self._start(following.text, following.source)
 
-    async def _shortcut(self, goal: str) -> Outcome | None:
+    async def _shortcut(self, goal: str, source: str) -> Outcome | None:
         """Things this computer can do without any model."""
         try:
-            return await self.skills.handle(goal, self)
+            return await self.skills.handle(goal, self, source)
         except Interrupted:
+            if self.queue.defer():  # the next sentence came while this one was being carried out
+                self._interrupt.clear()
+                return Outcome("done", "")
             await self._clear_to_go()
-            return None  # corrected while it ran: let the model sort it out
+            return None
+
+    # ------------------------------------------------------------------ for the skills: one action, asked for word for word
+    async def hands(self, fn: Callable[..., T], *args: Any, **kw: Any) -> T:
+        """Like `do`, but ends the shortcut when the user has interrupted."""
+        res = await self.do(fn, *args, **kw)
+        if self._interrupt.is_set():
+            raise Interrupted
+        return res
+
+    async def allow(self, what: str, *, mode: str = "", every: bool = True) -> Outcome | None:
+        """The operation mode applies to shortcuts as well. Returns an outcome when it must not happen."""
+        mode = mode or self.settings.mode
+        if mode == "guide":
+            w = self.desk.api.info(self.desk.target) if self.desk.target and self.settings.mode != "guide" else None
+            return Outcome("failed", (f"“{app_name(w)}”设成了只引导" if w else "现在是画圈引导模式") + "，我不动手。需要的话先切到接管模式")
+        if mode == "plan" or (every and self.gate.level == "every"):
+            pick = await self.choose(Card("plan", "要执行吗？", lines=(what,), options=(("all", "执行"), ("no", "取消"))))
+            if pick != "all":
+                return Outcome("stopped", "没有执行")
+        self._plan = PlanGuard((), all=True)
+        return None
+
+    async def direct(self, cmd: ActionCommand, *, literal: bool = False) -> tuple[Outcome, str]:
+        """Do exactly this and say how it went, with the code of the problem.
+
+        Sensitive actions are still confirmed. `literal` text needs no plan because it is the user's own.
+        """
+        obs = self.desk.obs
+        mode = self.mode(obs)
+        if mode == "guide" or (mode == "plan" and not literal):
+            where, scene = await self.hands(self.desk.locate, cmd.args), await self.hands(self.desk.scene)
+            # When the gate is going to ask anyway, that one card is enough.
+            if mode == "guide" or self.gate.decide(cmd, where.target, scene).allowed:
+                if (no := await self.allow(describe(cmd, where.target, scene), mode=mode, every=False)) is not None:
+                    return no, "mode"
+        self._plan = PlanGuard((), all=True)
+        step = await self._perform(cmd, obs)
+        self.ui.step(step.text, "ok" if step.ok else "failed", step.result.rect if step.result else None)
+        state = "done" if step.ok else "stopped" if step.note == REFUSED else "failed"
+        return Outcome(state, step.note), step.result.code if step.result else ""
 
     # ------------------------------------------------------------------ the loop
     async def _work(self, goal: str) -> Outcome:
         model = self._model()
+        self._plan, self._guide_once = None, asks_where(goal)
         talk = self._talk = Dialogue(goal, system_prompt(normalized=model.camera.normalized, tools=self.skills.prompt() if self.skills else ""), tuple(self.past))
         last: Observation | None = None
         zoom: Rect | None = None
@@ -392,7 +465,7 @@ class Pilot:
                 if stuck >= 2:
                     remarks.append("已经几次没有效果了，请换一种完全不同的办法。")
                 hard = stuck >= 2 or strong
-                mode = self._mode(obs)
+                mode = self.mode(obs)
                 rule = GUIDE_RULE if mode == "guide" else PLAN_RULE if mode == "plan" and self._plan is None else ""
                 extra: tuple[Shot, ...] = (replace(last.shots[0], name="before"),) if hard and last is not None and last.shots and last.policy == "send" else ()
                 request = talk.request(obs, rule=rule, remark="\n".join(remarks), mode=mode, think=hard, extra=extra)
@@ -444,7 +517,7 @@ class Pilot:
             if ins.kind == "replace":
                 talk.retarget(ins.text)
                 self._plan = None
-                self._guide_once = bool(_WHERE.search(ins.text)) and not _DO_IT.search(ins.text)
+                self._guide_once = asks_where(ins.text)
             elif ins.kind == "correct":
                 talk.correct(ins.text)
 
@@ -463,16 +536,16 @@ class Pilot:
         return "\n".join(out) or "已执行。"
 
     async def _go_on(self, why: str) -> bool:
-        return await self._choose(Card("budget", "要继续吗？", why, options=(("yes", "继续"), ("no", "停下")), timeout_s=300)) == "yes"
+        return await self.choose(Card("budget", "要继续吗？", why, options=(("yes", "继续"), ("no", "停下")), timeout_s=300)) == "yes"
 
     # ------------------------------------------------------------------ looking
-    def _mode(self, obs: Observation | None = None) -> str:
+    def mode(self, obs: Observation | None = None) -> str:
         """The stricter of what the user chose and what this window asks for."""
         w = self.desk.api.info(self.desk.target) if self.desk.target else None
         mode = "guide" if self._guide_once else self.settings.mode
         if w is not None:
             url = obs.url if obs is not None and obs.window.hwnd == w.hwnd else ""
-            mode = stricter(mode, self.gate.rules.mode_for(w.exe, w.title, url))
+            mode = stricter(mode, self.gate.rules.mode_for(w.exe, w.title, url, url_known=bool(url)))
         return mode
 
     async def _observe(self, zoom: Rect | None = None) -> Observation:
@@ -481,17 +554,17 @@ class Pilot:
         self.ui.state("looking")
         t0 = time.perf_counter()
         shield = self.desk.shield
-        obs = await self._do(self.desk.observe, local=model.local, zoom=zoom)
+        obs = await self.do(self.desk.observe, local=model.local, zoom=zoom)
         for _ in range(2):
             if obs.policy == "send" or model.local:
                 break
             exe, name = obs.window.exe, obs.app
             if obs.policy == "ask":
-                pick = await self._choose(Card(
+                pick = await self.choose(Card(
                     "privacy", f"可以把“{name}”的画面发给 {model.name} 吗？", "AI 要看到聊天窗口才能帮你操作。密码框和卡号会先涂黑。",
                     options=(("task", "这次可以"), ("always", "以后都可以"), ("no", "不可以")), timeout_s=120))
             else:
-                pick = await self._choose(Card(
+                pick = await self.choose(Card(
                     "privacy", f"“{name}”按隐私设置不发给云端", "可以只对这个任务放行，或者改用本地模型。",
                     options=(("task", "这次放行"), ("no", "不放行")), button_only=True, timeout_s=120))
             if pick not in ("task", "always"):
@@ -500,7 +573,7 @@ class Pilot:
             if pick == "always":
                 shield.settings.chats[exe] = "allow"
                 self.ui.remember("chats", dict(shield.settings.chats))
-            obs = await self._do(self.desk.observe, local=model.local, zoom=zoom)
+            obs = await self.do(self.desk.observe, local=model.local, zoom=zoom)
         self._times["see_ms"] = (time.perf_counter() - t0) * 1000
         return obs
 
@@ -509,7 +582,7 @@ class Pilot:
             return
         before, self._before = self._before, None
         t0 = time.perf_counter()
-        await self._do(self.desk.settle, before, sure=step.sure)
+        await self.do(self.desk.settle, before, sure=step.sure)
         self._times["settle_ms"] = (time.perf_counter() - t0) * 1000
         if self._interrupt.is_set():
             raise Interrupted
@@ -520,8 +593,8 @@ class Pilot:
         end = time.monotonic() + self.settings.loading_limit_s
         while verdict.kind == "loading" and time.monotonic() < end:
             self.ui.state("waiting", "还在加载")
-            seen = await self._do(self.desk.before_step)
-            await self._do(self.desk.settle, seen, react_s=2.0, max_s=3.0)
+            seen = await self.do(self.desk.before_step)
+            await self.do(self.desk.settle, seen, react_s=2.0, max_s=3.0)
             if self._interrupt.is_set():
                 raise Interrupted
             obs = await self._observe()
@@ -530,10 +603,10 @@ class Pilot:
         if verdict.stuck and acted and acted[-1] is self._steps[-1] and may_repeat(acted[-1]) and not acted[-1].cmd.args.get("mouse"):
             step = acted[-1]
             assert step.result is not None
-            where = await self._do(self.desk.find, step.result.name, step.result.rect)
+            where = await self.do(self.desk.find, step.result.name, step.result.rect)
             if where is not None:
-                self._before = await self._do(self.desk.before_step)
-                again = await self._do(self.desk.act, replace(step.cmd, args={**step.cmd.args, "mouse": True}), where)
+                self._before = await self.do(self.desk.before_step)
+                again = await self.do(self.desk.act, replace(step.cmd, args={**step.cmd.args, "mouse": True}), where)
                 if again.ok:
                     await self._settle(replace(step, result=again))
                     obs = await self._observe()
@@ -594,7 +667,7 @@ class Pilot:
         for attempt in (1, 2):
             agen, started = model.stream(request), False
             try:
-                while (piece := await self._race(_next(agen))) is not _END:
+                while (piece := await self.race(_next(agen))) is not _END:
                     started = True
                     yield piece
                 yield _END
@@ -602,7 +675,7 @@ class Pilot:
             except ModelError as exc:
                 if started or attempt == 2 or not exc.retry:
                     raise
-                await self._race(asyncio.sleep(0.6))
+                await self.race(asyncio.sleep(0.6))
             finally:
                 await agen.aclose()
 
@@ -611,7 +684,7 @@ class Pilot:
         if self._interrupt.is_set():
             raise Interrupted
         if not self._free.is_set():
-            await self._race(self._free.wait())
+            await self.race(self._free.wait())
 
     # ------------------------------------------------------------------ steps
     def _note(self, step: Step, raw: str) -> TurnEnd:
@@ -635,26 +708,26 @@ class Pilot:
         if verb == "annotate" or (mode == "guide" and verb in POINTER):
             return await self._annotate(cmd, rings)
         if verb == "zoom_in":
-            box = await self._do(self.desk.zoom_box, cmd.args)
+            box = await self.do(self.desk.zoom_box, cmd.args)
             self._raw.append(cmd.raw)
             return TurnEnd("zoom", box=box) if box is not None else TurnEnd("failed", "没有这个位置")
-        if self._before is not None and self._steps:
+        if self._before is not None and self._steps and verb not in NO_WINDOW:
             await self._between()
-            if popped := await self._do(self.desk.surprise):
+            if popped := await self.do(self.desk.surprise):
                 return self._note(Step(cmd, describe(cmd, Target(), Scene()), False, popped), cmd.raw)
         return self._note(await self._perform(cmd, obs), cmd.raw)
 
     async def _between(self) -> None:
         """A short look between two steps of a batch."""
         before, self._before = self._before, None
-        await self._do(self.desk.settle, before, more=True, sure=self._steps[-1].sure)
+        await self.do(self.desk.settle, before, more=True, sure=self._steps[-1].sure)
         if self._interrupt.is_set():
             raise Interrupted
 
     async def _perform(self, cmd: ActionCommand, obs: Observation) -> Step:
         """One action with everything that has to be checked before it."""
-        where = await self._do(self.desk.locate, cmd.args) if cmd.verb in POINTER | {"type", "fill", "scroll", "move"} else Located(code="none")
-        scene = await self._do(self.desk.scene)
+        where = await self.do(self.desk.locate, cmd.args) if cmd.verb in POINTER | {"type", "fill", "scroll", "move"} else Located(code="none")
+        scene = await self.do(self.desk.scene)
         text = describe(cmd, where.target, scene)
         refused, decision = await self._permit(cmd, where, scene, obs)
         if refused:
@@ -662,23 +735,27 @@ class Pilot:
         if where.code in ("gone", "changed", "mismatch"):
             return Step(cmd, text, False, where.note)
         self.ui.state("acting", text)
-        self._before = await self._do(self.desk.before_step)
+        if self._before is None or cmd.verb not in NO_WINDOW:
+            self._before = await self.do(self.desk.before_step)
         if cmd.verb in ("open_app", "open_url", "tool", "run_shell"):
             res, note = await self._skill(cmd)
         else:
-            res, note = await self._do(self.desk.act, cmd, where if where.code != "none" else None), ""
+            res, note = await self.do(self.desk.act, cmd, where if where.code != "none" else None), ""
         if self._interrupt.is_set() and not res.ok:
             raise Interrupted
         return Step(cmd, text, res.ok, note or res.note, res, decision.category if decision else "")
 
     async def _permit(self, cmd: ActionCommand, where: Located, scene: Scene, obs: Observation) -> tuple[str, Decision | None]:
         """Mode, plan and confirmation. Returns a reason when the action must not happen."""
-        if blocked := self.gate.mode_block(cmd, self._mode(obs), approved=self._plan is not None):
+        if blocked := self.gate.mode_block(cmd, self.mode(obs), approved=self._plan is not None):
             return blocked, None
         decision = self.gate.decide(cmd, where.target, scene)
-        if decision.allowed and cmd.verb == "tool" and self.skills is not None:
-            decision = await self._do(self.skills.rule, str(cmd.args["name"]), dict(cmd.args.get("params") or {}))
-        if decision.allowed and self._plan is not None and self._mode(obs) == "plan" and (self._plan.each or not self._plan.covers(cmd, where.target)):
+        if decision.verdict != "deny" and cmd.verb in ("tool", "open_url") and self.skills is not None:
+            special = await self.race(self.skills.rule(cmd, self.gate, local=self._model().local))
+            decision = decision if special.allowed else special  # its card says more than "do this step?"
+        if decision.category == "shell" and decision.verdict == "ask" and cmd.verb == "run_shell" and not self._model().local:
+            decision = replace(decision, lines=(*decision.lines, f"运行结果会发给 {self._model().name}"))
+        if decision.allowed and cmd.verb not in READ_ONLY and self._plan is not None and self.mode(obs) == "plan" and (self._plan.each or not self._plan.covers(cmd, where.target)):
             detail = describe(cmd, where.target, scene)
             decision = Decision("ask", "step" if self._plan.each else "offplan", "执行这一步吗？" if self._plan.each else "这一步不在计划里，要执行吗？", detail)
         if decision.allowed:
@@ -686,25 +763,25 @@ class Pilot:
         if decision.verdict == "deny":
             return decision.reason or "这个操作不允许", decision
         if not await self.confirm(decision, scene):
-            return "用户没有同意", decision
+            return REFUSED, decision
         if where.point is not None and where.code == "ok":  # look again: the screen may have changed while the card was open
-            now = await self._do(self.desk.recheck, where)
+            now = await self.do(self.desk.recheck, where)
             if now.code != "ok" or now.target.name != where.target.name:
                 return "等你确认的时候画面变了，这一步没有执行", decision
         return "", decision
 
     async def confirm(self, decision: Decision, scene: Scene) -> bool:
         options = (("yes", "允许"), *((("task", "这次任务里都允许"),) if decision.rememberable else ()), ("no", "拒绝"))
-        pick = await self._choose(Card("confirm", decision.title, decision.detail, options=options, button_only=decision.button_only))
+        pick = await self.choose(Card("confirm", decision.title, decision.detail, decision.lines, options, decision.button_only, 180 if decision.lines else 60))
         if pick == "task":
             self.gate.remember(decision.category, scene)
         return pick in ("yes", "task")
 
-    async def _choose(self, card: Card) -> str:
+    async def choose(self, card: Card) -> str:
         """Show a card. Reaching for its buttons must not count as taking over the mouse."""
         self.desk.monitor.disarm()
         self.ui.state("asking", card.title)
-        return await self._race(self.ui.choose(card))
+        return await self.race(self.ui.choose(card))
 
     # -- text that is still being generated
     async def _text_event(self, ev: StepEvent, text: _Text | None, obs: Observation, mode: str) -> tuple[_Text | None, TurnEnd]:
@@ -712,16 +789,16 @@ class Pilot:
             assert ev.cmd is not None
             if self._before is not None and self._steps:
                 await self._between()
-                if popped := await self._do(self.desk.surprise):
+                if popped := await self.do(self.desk.surprise):
                     return None, self._note(Step(ev.cmd, "输入文字", False, popped), ev.cmd.raw)
             text = _Text(ev.cmd)
             exe = self.desk.api.info(self.desk.target).exe if self.desk.target else ""
-            if self.gate.level == "every" or exe in TERMINAL_EXES or (self._plan is not None and mode == "plan") or self.gate.mode_block(ev.cmd, self._mode(obs), approved=self._plan is not None):
+            if self.gate.level == "every" or exe in TERMINAL_EXES or (self._plan is not None and mode == "plan") or self.gate.mode_block(ev.cmd, self.mode(obs), approved=self._plan is not None):
                 return text, TurnEnd()  # has to be judged as a whole
-            where = await self._do(self.desk.locate, ev.cmd.args)
-            self._before = await self._do(self.desk.before_step)
+            where = await self.do(self.desk.locate, ev.cmd.args)
+            self._before = await self.do(self.desk.before_step)
             self.ui.state("acting", "输入文字")
-            begun = await self._do(self.desk.type_begin, ev.cmd.verb, ev.cmd.args, where)
+            begun = await self.do(self.desk.type_begin, ev.cmd.verb, ev.cmd.args, where)
             if not begun.ok:
                 return None, self._typed(replace(ev.cmd, args={**ev.cmd.args, "text": ""}), begun)
             text.live = True
@@ -729,13 +806,13 @@ class Pilot:
         if text is None:
             return None, TurnEnd()
         if ev.kind == "type_text":
-            if text.live and (bad := await self._do(self.desk.type_push, ev.text)) is not None:
-                await self._do(self.desk.type_end)
+            if text.live and (bad := await self.do(self.desk.type_push, ev.text)) is not None:
+                await self.do(self.desk.type_end)
                 return None, self._typed(replace(text.cmd, args={**text.cmd.args, "text": ev.text}), bad)
             return text, TurnEnd()
         assert ev.cmd is not None
         if text.live:
-            return None, self._typed(ev.cmd, await self._do(self.desk.type_end))
+            return None, self._typed(ev.cmd, await self.do(self.desk.type_end))
         return None, self._note(await self._perform(ev.cmd, obs), ev.cmd.raw)
 
     def _typed(self, cmd: ActionCommand, res: ActResult) -> TurnEnd:
@@ -748,17 +825,17 @@ class Pilot:
         if self.skills is None:
             return ActResult(False, "unsupported", "没有这个工具"), ""
         if cmd.verb in ("tool", "run_shell"):
-            res = await self._race(self.skills.run(cmd))
+            res = await self.race(self.skills.run(cmd))
             return ActResult(res.ok, "ok" if res.ok else "error", "" if res.ok else res.text, how="tool", verify="ok" if res.ok else "unknown"), res.text if res.ok else ""
         return await self.launch(cmd.verb, str(cmd.args.get("text") or "")), ""
 
     async def launch(self, verb: str, text: str) -> ActResult:
         """Start or switch to a program or page and wait for its window."""
-        known = {w.hwnd for w in await self._do(self.desk.api.windows)}
-        start = await self._do(self.skills.launch, verb, text)
+        known = {w.hwnd: w.title for w in await self.do(self.desk.api.windows)}
+        start = await self.race(self.skills.launch(verb, text, known))
         if not start.ok:
             return ActResult(False, "error", start.note)
-        w = await self._do(self.desk.wait_window, known, start.wanted, timeout=start.timeout_s)
+        w = await self.do(self.desk.wait_window, set(known), start.wanted, timeout=start.timeout_s)
         if self._interrupt.is_set():
             raise Interrupted
         return ActResult(True, how=verb, verify="ok" if w else "unknown", note="" if w else "已经启动，但还没看到窗口", name=text)
@@ -769,10 +846,10 @@ class Pilot:
         if a.get("shape") == "clear":
             self.ui.annotate("clear", None)
             return TurnEnd()
-        where = await self._do(self.desk.locate, a)
+        where = await self.do(self.desk.locate, a)
         if where.point is None:
             return self._note(Step(cmd, "圈出位置", False, where.note or "没有这个位置"), cmd.raw)
-        rect = where.control.rect if where.control else await self._do(self.desk.box_around, where.point, a)
+        rect = where.control.rect if where.control else await self.do(self.desk.box_around, where.point, a)
         rings.append(rect)
         text = str(a.get("text") or "") or (f"点这里：{where.target.name}" if where.target.name else "点这里") if cmd.verb != "annotate" or a.get("text") else ""
         self.ui.annotate(str(a.get("shape") or "circle"), rect, text, len(rings))
@@ -784,7 +861,7 @@ class Pilot:
         """Guide mode: the user does the step. A wrong click only gets a hint."""
         self.ui.state("your_turn", "点圈出来的地方")
         while True:
-            how = await self._do(self.desk.wait_user, rect)
+            how = await self.do(self.desk.wait_user, rect)
             if self._interrupt.is_set() or how == "cancelled":
                 raise Interrupted
             if how == "miss":
@@ -795,7 +872,7 @@ class Pilot:
             break
         self.ui.annotate("clear", None)
         self._remark = "用户已经点了你圈的地方。" if how == "hit" else "画面已经变了，用户可能自己操作了。"
-        await self._do(self.desk.settle, await self._do(self.desk.before_step), react_s=0.5)
+        await self.do(self.desk.settle, await self.do(self.desk.before_step), react_s=0.5)
 
     async def _answer(self, talk: Dialogue, question: str) -> None:
         self.ui.ask(question or "请再说清楚一点")
@@ -814,10 +891,10 @@ class Pilot:
         lines = tuple(ln for ln in plan.splitlines() if ln.strip())
         first = next((p for ln in lines if len(p := [x.strip() for x in ln.split("|")]) > 1 and p[1]), None)
         if first is not None:
-            where = await self._do(self.desk.find, first[1], None)
+            where = await self.do(self.desk.find, first[1], None)
             if where is not None and where.control is not None:
                 self.ui.annotate("circle", where.control.rect, "第一步", 1)
-        pick = await self._choose(Card(
+        pick = await self.choose(Card(
             "plan", "按这个计划做吗？", app_name(obs.window), tuple(_plan_text(ln) for ln in lines), (("all", "全部执行"), ("each", "逐步确认"), ("no", "取消")), timeout_s=600))
         self.ui.annotate("clear", None)
         if pick not in ("all", "each"):

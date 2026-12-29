@@ -37,7 +37,7 @@ class Model:
             raise reply
         if callable(reply):
             reply = reply(request)
-        reply = re.sub(r"\{([^{}]+)\}", lambda m: "@" + self.number(request, m.group(1)), reply)
+        reply = re.sub(r"\{([^{}\":]+)\}", lambda m: "@" + self.number(request, m.group(1)), reply)
         try:
             for i in range(0, len(reply), 7):
                 await asyncio.sleep(self.delay)

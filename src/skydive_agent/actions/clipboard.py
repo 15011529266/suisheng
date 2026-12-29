@@ -216,6 +216,13 @@ class WinClipboard:
         finally:
             self._u.CloseClipboard()
 
+    def is_private(self) -> bool:
+        """Did the program that filled the clipboard (a password manager, for example) ask others not to look?"""
+        def marked(name: str) -> bool:
+            return bool(self._u.IsClipboardFormatAvailable(self._u.RegisterClipboardFormatW(name)))
+
+        return self._run(lambda: marked("ExcludeClipboardContentFromMonitorProcessing") or marked("Clipboard Viewer Ignore"))
+
     def get_text(self) -> str:
         data = self._run(self._read_text)
         return (data or b"").decode("utf-16-le", "surrogatepass").split("\0", 1)[0].replace("\r\n", "\n")

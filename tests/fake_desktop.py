@@ -80,6 +80,9 @@ class FakeClipboard:
     def put_text(self, text: str, *, private: bool = False) -> int:
         return self.put([(CF_UNICODETEXT, encode_text(text))], private=private)
 
+    def is_private(self) -> bool:
+        return self.private
+
     def get_text(self) -> str:
         data = dict(self.items).get(CF_UNICODETEXT, b"")
         return data.decode("utf-16-le", "surrogatepass").split("\0", 1)[0].replace("\r\n", "\n")
@@ -421,7 +424,9 @@ class FakeOcr:
             if text is None or not text.strip("•"):
                 continue
             ys, xs = np.nonzero(flat == v)
-            out.append(TextLine(text, (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)))
+            for part in np.split(np.arange(len(ys)), np.nonzero(np.diff(ys) > 4)[0] + 1):  # the same text further down
+                x, y = xs[part], ys[part]
+                out.append(TextLine(text, (int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1)))
         return sorted(out, key=lambda ln: (ln.rect[1], ln.rect[0]))
 
 

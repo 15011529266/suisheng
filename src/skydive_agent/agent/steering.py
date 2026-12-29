@@ -91,6 +91,19 @@ class SteeringQueue:
             items, self._now = list(self._now), deque()
         return items
 
+    def line_up(self, text: str, source: str = "text") -> None:
+        """Run this as the next task of its own."""
+        with self._lock:
+            self._later.appendleft(Instruction(text, "after", source))
+
+    def defer(self) -> bool:
+        """What was said while a shortcut ran is the next task, not a correction. Was there anything?"""
+        with self._lock:
+            waiting = [i for i in self._now if i.kind in ("correct", "replace")]
+            self._now = deque(i for i in self._now if i not in waiting)
+            self._later.extendleft(reversed(waiting))
+        return bool(waiting)
+
     def pending(self) -> bool:
         with self._lock:
             return bool(self._now)
