@@ -223,7 +223,7 @@ def _build(verb: str, body: str, raw: str) -> ActionCommand | None:
     if verb == "tool":
         head, _, rest = body.partition(" ")
         head = head.strip("\"'")
-        if not re.fullmatch(r"[A-Za-z_][\w.\-]*", head):
+        if not re.fullmatch(r"[^\W\d][\w.\-]*", head):
             return None
         params: dict[str, Any] = {}
         if rest.strip():

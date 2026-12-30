@@ -19,6 +19,7 @@ The window side calls `submit`, `answer`, `apply` … from its own thread and re
     notice   text, kind                 info | warn
     setup    text                       a model has to be chosen first
     settings Settings                   changed by the engine
+    outside                             a tool from outside connected, failed or changed what it offers
     open     name                       settings | sent | history | flows, asked for in words
     recording n, line                   the user shows how something is done; n None: over
     draft    Script, goal               a routine to look at, name and save
@@ -59,6 +60,7 @@ from ..safety.gate import Gate
 from ..safety.privacy import Sent, Shield
 from ..skills.dictation import is_start, is_stop
 from ..skills.intents import parse
+from ..skills.outside import Outside, State
 from ..skills.router import Skills
 from ..skills.sites import find_site
 from ..skills.sound import alike
@@ -207,7 +209,8 @@ class Engine(PilotUI):
         s = self.settings
         self.parts = parts = self._build(self, self.shield)
         self.desk = parts.desk
-        self.skills = Skills(self.desk, system=parts.system, board=parts.board, settings=s.skills(), data_dir=self.store.folder)
+        self.skills = Skills(self.desk, system=parts.system, board=parts.board, settings=s.skills(), data_dir=self.store.folder,
+                             outside=Outside(self.store.folder / "mcp", self.store.box, changed=lambda: self.emit("outside")))
         self.gate = Gate(s.confirm, self.shield.rules)
         self.pilot = Pilot(self.desk, self, self._quick, strong=self._strong, gate=self.gate, skills=self.skills, settings=PilotSettings(s.mode, token_limit=s.token_limit),
                            crew=lambda: self._crew)
@@ -222,6 +225,7 @@ class Engine(PilotUI):
         self._load_history()
         self._make_models()
         self.skills.warm_up()
+        self.skills.outside.use(s.outside, offline=s.use == "local")
         self._later(self._warm_up())
 
     def _make_listener(self, parts: Parts) -> Listener:
@@ -250,6 +254,7 @@ class Engine(PilotUI):
                 answer.cancel()
         await self.pilot.close()
         self.skills.close()
+        await self.skills.outside.close()
         for job in list(self._jobs):
             job.cancel()
         for model in self._crew.models if self._crew else ():
@@ -445,6 +450,7 @@ class Engine(PilotUI):
         self.pilot.settings = replace(self.pilot.settings, mode=s.mode, token_limit=s.token_limit)
         self.skills.settings, self.skills.files.allowed = s.skills(), list(s.folders)
         self.skills.web.use(s.web)
+        self.skills.outside.use(s.outside, offline=s.use == "local")
         self.listener.words = list(s.words)
         if (old.lead(), old.helper()) != (s.lead(), s.helper()):
             if self.pilot.busy:
@@ -793,6 +799,14 @@ class Engine(PilotUI):
     async def web_sign_in(self) -> None:
         """Open the browser for the web tools in the ordinary way, so the user can sign in to web sites."""
         await asyncio.to_thread(self.skills.web.browser.sign_in)
+
+    def outside_states(self) -> dict[str, State]:
+        """Which outside tools are connected. May be read from the window thread."""
+        return self.skills.outside.states()
+
+    async def outside_again(self, name: str, login: bool = False) -> str:
+        """Connect one outside tool anew. Returns what went wrong, or ""."""
+        return await self.skills.outside.again(name, login=login)
 
     async def close_mic(self) -> None:
         await asyncio.to_thread(self.mic.close)

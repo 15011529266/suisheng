@@ -20,6 +20,7 @@ from ..config import _default_user_data_dir, sanitize_api_token
 from ..llm.catalog import VENDORS, ModelSettings
 from ..safety.apps import AppRules
 from ..safety.privacy import PrivacySettings
+from ..skills.outside import Server
 from ..skills.router import SkillSettings
 
 FILE = "suisheng.json"
@@ -136,6 +137,7 @@ class Settings:
     search: str = "百度"
     folders: list[str] = field(default_factory=lambda: ["桌面", "下载", "文档"])
     web: str = "own"  # which browser the web tools use
+    outside: list[Server] = field(default_factory=list)  # tools the user connected (MCP)
     # voice
     hotkey: str = "ctrl+space"
     listen: str = "short"
@@ -233,7 +235,7 @@ class Store:
                 pass
             return s
         for f in fields(Settings):
-            if f.name in raw and f.name != "vendors":
+            if f.name in raw and f.name not in ("vendors", "outside"):
                 setattr(s, f.name, _clean(raw[f.name], getattr(s, f.name), str(f.type)))
         saved = raw.get("vendors")
         for name, entry in (saved.items() if isinstance(saved, dict) else ()):
@@ -248,6 +250,15 @@ class Store:
                     if not c.key:
                         self.note = f"{VENDORS[name].title}的 key 在这台电脑上解不开，请重新填一次"
                 s.vendors[name] = c
+        for entry in raw["outside"] if isinstance(raw.get("outside"), list) else ():
+            if not isinstance(entry, dict) or not isinstance(name := entry.get("name"), str) or name in {x.name for x in s.outside}:
+                continue
+            tool = Server.unpacked(name, self.box.unlock(str(entry.get("sealed") or "")))
+            if tool is None:
+                self.note = f"外部工具“{name}”的设置在这台电脑上解不开，请重新加一次"
+                continue
+            tool.on, tool.always = entry.get("on") is not False, _clean(entry.get("always"), {}, "")
+            s.outside.append(tool)
         for name, allowed in (("mode", MODES), ("confirm", LEVELS), ("hotkey", HOTKEYS), ("listen", LISTEN), ("use", USES), ("web", WEB)):
             if getattr(s, name) not in allowed:
                 setattr(s, name, getattr(Settings(), name))
@@ -262,6 +273,8 @@ class Store:
             key = sanitize_api_token(entry.pop("key", ""))
             if key and (sealed := self.box.lock(key)):
                 entry["key"] = sealed
+        # Command lines and addresses often contain a key, so all of it is encrypted.
+        data["outside"] = [{"name": x.name, "on": x.on, "always": x.always, "sealed": sealed} for x in s.outside if (sealed := self.box.lock(x.packed()))]
         with self._lock:
             self.folder.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")

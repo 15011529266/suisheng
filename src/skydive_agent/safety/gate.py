@@ -88,6 +88,7 @@ class Decision:
     rememberable: bool = False  # "allow for the rest of this task" may be offered
     lines: tuple[str, ...] = ()  # what exactly would happen, one line each
     scope: str | None = None  # what "for the rest of this task" is limited to: a program, a site, a file
+    always: str = ""  # the tool for which "from now on" may be offered
 
     @property
     def allowed(self) -> bool:

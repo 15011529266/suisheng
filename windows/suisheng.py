@@ -255,6 +255,10 @@ class App:
     def on_notice(self, text: str, kind: str = "info") -> None:
         self.cards.notice(text, kind)
 
+    def on_outside(self) -> None:
+        if (page := self.pages.get("settings")) is not None:
+            page.tools_changed()
+
     def on_setup(self, text: str) -> None:
         self.open("settings", "model")
         self.cards.notice(text, "warn")

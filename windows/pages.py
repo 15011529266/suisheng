@@ -25,9 +25,10 @@ else:
 from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, USES, WEB, Settings, VendorChoice
 from skydive_agent.llm.catalog import VENDORS, ModelSettings
 from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
+from skydive_agent.skills.outside import ConfigError, host_of, read_config
 
 VERSION = "0.1.0"
-TABS = (("model", "模型"), ("voice", "语音"), ("work", "操作"), ("privacy", "隐私"), ("about", "关于"))
+TABS = (("model", "模型"), ("voice", "语音"), ("work", "操作"), ("outside", "工具"), ("privacy", "隐私"), ("about", "关于"))
 SHORT = {"qwen": "通义千问", "doubao": "豆包", "deepseek": "DeepSeek", "kimi": "Kimi", "claude": "Claude", "chatgpt": "ChatGPT", "openai": "OpenAI", "ollama": "本地模型", "custom": "其他接口"}
 LIMITS = (("0", "不限"), ("50000", "5 万"), ("100000", "10 万"), ("200000", "20 万"), ("500000", "50 万"))
 NOTICE = next((p for p in (Path(__file__).resolve().parent.parent / n for n in ("NOTICE.txt", "NOTICE")) if p.is_file()), Path("NOTICE"))
@@ -141,7 +142,7 @@ class SettingsPage(Page):
         """The engine changed something, e.g. the mode by voice."""
         if new != self.s:
             self.s = deepcopy(new)
-            self.draw()
+            self.draw() if self.tab != "outside" else self._draw_tools()  # what is being filled in stays
 
     # ------------------------------------------------------------------ model
     def _model(self) -> None:
@@ -441,6 +442,105 @@ class SettingsPage(Page):
         if self.engine.is_admin() is False:
             panel = self.section("管理员窗口")
             look.button(self.row(panel, "操作用管理员身份运行的软件", "Windows 不让普通软件操作它们。需要时再重启，平时不用"), "用管理员身份重启", lambda: self._restart(True)).pack()
+
+    # ------------------------------------------------------------------ tools from outside
+    def _outside(self) -> None:
+        look, sp = self.look, self.look.sp
+        look.label(self.inner, "这里可以接上别人做好的工具（MCP），比如地图、笔记、代码仓库。接上以后直接说要做什么，AI 会自己挑来用，每次用之前先给你看要交给它的内容。", 13, "soft",
+                   width=sp(580)).pack(anchor="w", padx=sp(4), pady=(sp(12), 0))
+        self._tool_list = look.frame(self.inner)
+        self._tool_list.pack(fill="x")
+        self._open_tool = getattr(self, "_open_tool", "")
+        self._draw_tools()
+        panel = self.section("加一个")
+        self._new_config = lk.TextBox(look, self.row(panel, "配置", "把工具网站给的那段 JSON 整段粘贴进来，也可以只写启动命令或网址", below=True), [], lambda v: None, width=580, rows=5,
+                                      hint='例如：npx -y @modelcontextprotocol/server-filesystem D:\\资料\n或者：https://mcp.example.com/mcp', sentences=True)
+        self._new_config.pack(anchor="w")
+        self._new_secret = look.entry(self.row(panel, "密钥", "不需要就空着。给程序用的写成 变量名=密钥"), "", lambda t: None, width=300, secret=True)
+        self._new_secret.pack()
+        self._new_name = look.entry(self.row(panel, "名字", "不写就自动起一个"), "", lambda t: None, width=300)
+        self._new_name.pack()
+        self._new_error = look.label(panel, "", 13, "red", width=sp(560))
+        look.button(panel, "添加", self._add_tool, "primary", width=92, height=32).pack(anchor="e", pady=(sp(4), sp(10)))
+
+    def _draw_tools(self) -> None:
+        """Only the list, so that a form that is half filled in stays as it is."""
+        look, sp, s = self.look, self.look.sp, self.s
+        lk.clear(self._tool_list)
+        self._tool_state = states = self.engine.outside_states()
+        if not s.outside:
+            return
+        look.label(self._tool_list, "已经接上的", 13, "soft", bold=True).pack(anchor="w", padx=sp(4), pady=(sp(16), sp(7)))
+        panel = look.panel(self._tool_list)
+        for server in s.outside:
+            st = states.get(server.name)
+            state, tools = (st.state, st.tools) if st else ("starting", ())
+            word = {"ready": f"能用，{len(tools)} 个工具", "starting": (st.note if st else "") or "正在连接", "failed": st.note if st else "", "login": st.note if st else "", "off": st.note if st else ""}[state]
+            place = self.row(panel, server.name, f"{word}\n{server.place}", room=440)
+            look.switch(place, server.on, lambda on, x=server: (setattr(x, "on", on), self.send())).pack(anchor="e")
+            line = look.frame(panel)
+            line.pack(fill="x", pady=(0, sp(6)))
+            is_open = self._open_tool == server.name and state == "ready"
+            for text, act, wanted in (("登录", lambda n=server.name: self._tool_again(n, True), state == "login"), ("重新连接", lambda n=server.name: self._tool_again(n, False), state in ("failed", "login")),
+                                      ("收起" if is_open else "看看有哪些工具", lambda n="" if is_open else server.name: self._show_tools(n), state == "ready" and tools), ("移除", lambda x=server: self._drop_tool(x), True)):
+                if wanted:
+                    look.button(line, text, act, "link", size=12, height=24).pack(side="left", padx=(0, sp(12)))
+            if is_open:
+                look.label(panel, "右边打开以后，AI 用这个工具不再问你。会删除、付款或运行命令的始终要问。", 12, "faint", width=sp(560)).pack(anchor="w", pady=(sp(2), sp(4)))
+                for t in tools:
+                    row = look.frame(panel)
+                    row.pack(fill="x", pady=sp(5))
+                    if t.danger:
+                        look.label(row, "每次都问", 12, "faint").pack(side="right")
+                    else:
+                        look.switch(row, server.always.get(t.name) == t.mark, lambda on, x=server, t=t: self._always(x, t, on)).pack(side="right")
+                    text = look.frame(row)
+                    text.pack(side="left", anchor="w")
+                    look.label(text, look.fit(t.name, sp(420)), 13).pack(anchor="w")
+                    if t.about:
+                        look.label(text, look.fit(t.about, sp(470), 12), 12, "faint").pack(anchor="w")
+        self.inner.adopt()  # type: ignore[attr-defined]
+
+    def tools_changed(self) -> None:
+        """One of them connected, failed or offers something else."""
+        if self.tab == "outside" and self.engine.outside_states() != self._tool_state:
+            self._draw_tools()
+
+    def _show_tools(self, name: str) -> None:
+        self._open_tool = name
+        self._draw_tools()
+
+    def _always(self, server: Any, tool: Any, on: bool) -> None:
+        server.always = {k: v for k, v in server.always.items() if k != tool.name} | ({tool.name: tool.mark} if on else {})
+        self.send()
+
+    def _tool_again(self, name: str, login: bool) -> None:
+        self.later(self.engine.call(self.engine.outside_again, name, login), lambda _res, _exc: self.tools_changed())
+
+    def _drop_tool(self, server: Any) -> None:
+        if messagebox.askokcancel("随声", f"移除“{server.name}”？填过的密钥也会一起删掉。", parent=self.win):
+            self.put(outside=[x for x in self.s.outside if x.name != server.name])
+            self._draw_tools()
+
+    def _add_tool(self) -> None:
+        def wrong(text: str) -> None:
+            self._new_error.configure(text=text)
+            self._new_error.pack(anchor="w", pady=(0, self.look.sp(8)))
+
+        try:
+            new = read_config("\n".join(self._new_config.get()), self._new_name.get().strip(), self._new_secret.get())
+        except ConfigError as exc:
+            return wrong(str(exc))
+        have = {x.name.lower() for x in self.s.outside}
+        if twice := [x.name for x in new if x.name.lower() in have]:
+            return wrong(f"已经有一个叫“{twice[0]}”的了，换个名字，或者先移除原来的")
+        programs = [x.line for x in new if x.command]
+        hosts = [f"{x.name}：{host_of(x.url)}" for x in new if x.url]
+        text = ("会在你的电脑上运行：\n" + "\n".join(programs) + "\n\n它能做的事和你自己装的程序一样多，只添加你信任的。" if programs else "") + ("\n\n" if programs and hosts else "") + (
+            "会连接：\n" + "\n".join(hosts) + "\n\nAI 交给它的内容会发到那里。" if hosts else "")
+        if messagebox.askokcancel("添加这个工具？", text, parent=self.win):
+            self.put(outside=[*self.s.outside, *new])
+            self.draw()
 
     def _add_folder(self) -> None:
         if folder := filedialog.askdirectory(parent=self.win, title="选一个文件夹"):

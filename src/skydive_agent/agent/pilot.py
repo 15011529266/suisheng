@@ -353,6 +353,7 @@ class Pilot:
     async def _run(self, goal: str, source: str) -> None:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
         self.trail, self.scripted, self.routine, self._quiet = [], False, "", False
+        self._looked: dict[str, str] = {}  # windows of this task that are not for everybody, and their kind
         self.gate.new_task()
         self._share_out(None)
         await self.do(self.desk.begin_task)
@@ -740,6 +741,8 @@ class Pilot:
                 self.ui.remember("chats", dict(shield.settings.chats))
             obs = await self.do(self.desk.observe, local=model.local, zoom=zoom)
         self._hidden = self._hidden or self._private
+        if (kind := shield.rules.kind(obs.window.exe, obs.window.title, obs.url)) != "normal":
+            self._looked[obs.app] = kind
         self._times["see_ms"] = (time.perf_counter() - t0) * 1000
         return obs
 
@@ -966,7 +969,7 @@ class Pilot:
             return blocked, None
         decision = self.gate.decide(cmd, where.target, scene)
         if decision.verdict != "deny" and cmd.verb in ("tool", "open_url") and self.skills is not None:
-            special = await self.race(self.skills.rule(cmd, self.gate, local=self._stays_here))
+            special = await self.race(self.skills.rule(cmd, self.gate, local=self._stays_here, seen=self._looked))
             decision = decision if special.allowed else special  # its card says more than "do this step?"
         if decision.category == "shell" and decision.verdict == "ask" and cmd.verb == "run_shell" and not self._stays_here:
             decision = replace(decision, lines=(*decision.lines, f"运行结果会发给 {self._model().name}"))
@@ -986,11 +989,14 @@ class Pilot:
         return "", decision
 
     async def confirm(self, decision: Decision, scene: Scene) -> bool:
-        options = (("yes", "允许"), *((("task", "这次任务里都允许"),) if decision.rememberable else ()), ("no", "拒绝"))
+        options = (("yes", "允许"), *((("task", "这次任务里都允许"),) if decision.rememberable else ()), *((("always", "以后都允许"),) if decision.always else ()), ("no", "拒绝"))
         pick = await self.choose(Card("confirm", decision.title, decision.detail, decision.lines, options, decision.button_only, 180 if decision.lines else 60, code=decision.category == "shell"))
         if pick == "task":
             self.gate.remember(decision.category, scene if decision.scope is None else Scene(exe=decision.scope))
-        return pick in ("yes", "task")
+        elif pick == "always":
+            self.skills.outside.allow_always(decision.always)
+            self.ui.remember("outside", self.skills.outside.servers)
+        return pick in ("yes", "task", "always")
 
     async def choose(self, card: Card) -> str:
         """Show a card. Reaching for its buttons must not count as taking over the mouse."""
