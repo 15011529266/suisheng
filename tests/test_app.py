@@ -688,8 +688,9 @@ def test_allowing_a_chat_for_good_is_remembered(program):
     cid, card = p.wait("card")[1:]
     assert card.kind == "privacy"
     p.engine.call(p.engine.answer, cid, "always")
-    p.wait("settings")
     p.ended("最后一条消息说了什么")
+    if not any(e[0] == "settings" for e in p.seen):  # saved by another thread, before or after the task has ended
+        p.wait("settings")
     assert p.engine.store.load().chats == {"weixin.exe": "allow"}
 
 

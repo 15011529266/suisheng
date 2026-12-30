@@ -88,6 +88,13 @@ class System:
     def work_area(self, x, y): return (0, 0, 1920, 1040)
 
 
+async def until(what, timeout=10.0):
+    end = asyncio.get_running_loop().time() + timeout
+    while not what():
+        assert asyncio.get_running_loop().time() < end, "it never happened"
+        await asyncio.sleep(0.005)
+
+
 class Bench:
     def __init__(self, tmp_path, *windows, answers=(), model=None, rules=None, own=(), level="smart", **settings):
         self.kit = Kit(*windows, rules=rules, own=own)
@@ -269,16 +276,16 @@ def test_dictation_goes_on_until_it_is_ended(tmp_path):
 
     async def talk():
         await b.pilot.submit("开始听写", source="voice")
-        while not b.skills.dictating:
-            await asyncio.sleep(0.01)
+        await until(lambda: b.skills.dictating)
         for text in ("今天开会，", "下午三点。换行", "带上笔记本。"):
             await b.pilot.submit(text, source="voice")
-        await asyncio.sleep(0.3)
+        await until(lambda: b.d.win(10).controls[0].text.endswith("带上笔记本。"))
+        await asyncio.sleep(0.05)
         assert b.skills.dictating
         b.d.activate(30)
         b.d.win(30).focus = b.kit.control("正文")  # the user clicks into another box
         await b.pilot.submit("写在这里。", source="voice")
-        await asyncio.sleep(0.2)
+        await until(lambda: b.kit.control("正文").text)
         await b.pilot.submit("停止听写。", source="voice")
         await asyncio.wait_for(b.pilot.wait(), 10)
 
@@ -292,7 +299,7 @@ def test_a_typed_sentence_ends_dictation_and_runs(tmp_path):
 
     async def talk():
         await b.pilot.submit("开始听写", source="voice")
-        await asyncio.sleep(0.1)
+        await until(lambda: b.skills.dictating)
         await b.pilot.submit("音量调到20")
         while b.pilot.busy:
             await asyncio.wait_for(b.pilot.wait(), 10)
@@ -403,7 +410,7 @@ def test_volume_during_a_task_does_not_disturb_it(tmp_path):
 
     async def talk():
         await b.pilot.submit("把公开勾上再告诉我")
-        await asyncio.sleep(0.1)
+        await until(lambda: b.asked_model)
         await b.pilot.submit("音量调到25%", source="voice")
         await asyncio.wait_for(b.pilot.wait(), 10)
 

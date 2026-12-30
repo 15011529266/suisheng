@@ -211,7 +211,7 @@ def test_proactive_watch_noop_skips_reflector_and_preserves_100_percent_prefix_f
             # 2. Meaningful 25% screen change -> triggers fast model, gets `noop`, skips slow reflector!
             ws.send_bytes(MEDIA_HEADER.pack(1, 0.3, 3) + _jpeg(color=(60, 20, 20)))
             ws.send_json({"type": "media.frame.meta", "id": "m3", "ts": 0.3, "data": {"seq": 3, "width": 800, "height": 500, "display": 1, "scale": 2.0, "changed_rect": [0, 0, 400, 250]}})
-            for _ in range(30):
+            for _ in range(250):  # a busy computer needs a while
                 if len(calls) >= 1:
                     break
                 time.sleep(0.02)
@@ -452,6 +452,10 @@ def test_idle_watch_backoff_prevents_noop_bloat_and_resets_on_user_input(tmp_pat
                 ws.send_bytes(MEDIA_HEADER.pack(1, seq * 0.05, seq) + _jpeg(color=(10 * seq, 20, 40)))
                 ws.send_json({"type": "media.frame.meta", "id": f"m{seq}", "ts": seq * 0.05, "data": {"seq": seq, "width": 800, "height": 500, "display": 1, "scale": 2.0, "change_ratio": 0.10}})
                 time.sleep(0.05)
+                for _ in range(250):  # a busy computer needs a while
+                    if len(calls) >= min(seq, 3):
+                        break
+                    time.sleep(0.02)
 
             assert len(calls) == 3
 
@@ -473,7 +477,7 @@ def test_idle_watch_backoff_prevents_noop_bloat_and_resets_on_user_input(tmp_pat
             before = len(calls)
             ws.send_bytes(MEDIA_HEADER.pack(1, 1.2, 9) + _jpeg(color=(200, 40, 40)))
             ws.send_json({"type": "media.frame.meta", "id": "m9", "ts": 1.2, "data": {"seq": 9, "width": 800, "height": 500, "display": 1, "scale": 2.0, "change_ratio": 0.10}})
-            for _ in range(30):
+            for _ in range(250):
                 if len(calls) > before:
                     break
                 time.sleep(0.02)
