@@ -281,7 +281,7 @@ class Desk:
     def _covering(self, hwnd: int, rect: Rect) -> list[WindowInfo]:
         """Windows of other programs that lie above ours."""
         out, own, me = [], self._own(), self.api.info(hwnd)
-        for w in self.api.windows():
+        for w in self.api.windows() if me.title else self.api.windows(True):
             if w.hwnd == hwnd:
                 break
             if w.hwnd not in own and not w.minimized and w.pid != me.pid and area(clip(w.rect, rect)) > 0:
@@ -599,7 +599,9 @@ class Desk:
             raise InterruptedError("你正在用鼠标键盘，这一步先不做")
         if self._cancel.is_set():
             raise InterruptedError("已停下")
-        if fg != self.target:
+        if fg != self.target and not self.api.info(self.target).title and self._family(fg, self.target):
+            self.guard.arm(self.target)  # a menu belongs to the window in front and closes when it is brought forward itself
+        elif fg != self.target:
             if not own and fg and self._restore is None:
                 self._restore = (fg, self.api.cursor())
             if not self.api.activate(self.target):

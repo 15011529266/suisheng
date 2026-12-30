@@ -291,6 +291,17 @@ class _Uia:
                 out.append(name)
         return tuple(out[:6])
 
+    def text(self, ref: Any) -> str | None:
+        """The whole content of a text box, however long. None when the program does not tell."""
+        for pid, name in ((PAT_VALUE, "IUIAutomationValuePattern"), (PAT_TEXT, "IUIAutomationTextPattern")):
+            try:
+                p = self.pattern(ref, pid, name)
+                if p is not None:
+                    return str(p.CurrentValue or "" if pid == PAT_VALUE else p.DocumentRange.GetText(50_000) or "")
+            except Exception:  # noqa: BLE001 - offered, but not answered
+                continue
+        return None
+
     def refresh(self, ref: Any) -> Control | None:
         """Read one control again; None when it is gone."""
         try:
@@ -333,7 +344,7 @@ class Locator:
             return replace(old, complete=False) if old else Scan(complete=False, error="timeout")
         except Exception as exc:  # noqa: BLE001
             return Scan(complete=False, error=f"{type(exc).__name__}: {str(exc)[:120]}")
-        self._last = {hwnd: scan, **dict(list(self._last.items())[:4])}
+        self._last = {hwnd: scan, **dict([(h, old) for h, old in self._last.items() if h != hwnd][:4])}
         return scan
 
     def _ask(self, job: Callable[[Any], T], timeout: float) -> T | None:
@@ -352,6 +363,9 @@ class Locator:
 
     def refresh(self, control: Control, timeout: float = 0.4) -> Control | None:
         return self._ask(lambda u: u.refresh(control.ref), timeout) if control.ref is not None else None
+
+    def text(self, control: Control, timeout: float = 0.4) -> str | None:
+        return self._ask(lambda u: u.text(control.ref), timeout) if control.ref is not None and not control.password else None
 
     def path(self, control: Control, timeout: float = 0.3) -> tuple[str, ...]:
         return (self._ask(lambda u: u.path(control.ref), timeout) if control.ref is not None else None) or ()

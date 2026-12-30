@@ -114,6 +114,7 @@ class FakeDesktop:
         self.wheel: list[tuple[int, int, int, bool]] = []
         self.closed: list[int] = []
         self.todo: list[tuple[float, Callable[[], None]]] = []
+        self.chinese = False  # an input method is on
         self.ticks: list[Callable[[], None]] = []
 
     # -- time
@@ -162,8 +163,8 @@ class FakeDesktop:
         w = self.win(hwnd)
         return WindowInfo(hwnd, w.title, w.cls, w.pid, w.exe, w.rect, w.minimized) if w else WindowInfo(hwnd)
 
-    def windows(self) -> list[WindowInfo]:
-        return [self.info(w.hwnd) for w in self.stack]
+    def windows(self, every: bool = False) -> list[WindowInfo]:
+        return [self.info(w.hwnd) for w in self.stack if w.title or every]
 
     def is_window(self, hwnd: int) -> bool:
         return self.win(hwnd) is not None
@@ -236,6 +237,12 @@ class FakeDesktop:
 
     def tick_ms(self) -> int:
         return int(self.now * 1000)
+
+    def swapped_buttons(self) -> bool:
+        return False
+
+    def writes_chinese(self, hwnd: int) -> bool:
+        return self.chinese
 
     def idle_ms(self) -> int:
         return int((self.now - self.last_input) * 1000)
@@ -525,6 +532,9 @@ class FakeUia:
 
     def path(self, el: FakeElement) -> tuple[str, ...]:
         return el.c.path
+
+    def text(self, el: FakeElement) -> str | None:
+        return el.c.text if el.w in self.d.stack and el.c.readable and el.c.kind == "edit" else None
 
     def refresh(self, el: FakeElement) -> uia.Control | None:
         return self._control(el.w, el.c) if el.w in self.d.stack and el.c in el.w.controls else None

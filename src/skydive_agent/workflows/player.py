@@ -256,10 +256,10 @@ class Flows:
         """(what went wrong, the step that still has to settle)"""
         from ..agent.pilot import REFUSED, Card, Stopped
 
-        if a.do == "you" or a.note or (guide and a.what is None and a.do != "open"):
+        if a.note and not a.text:
+            return a.note, None
+        if a.do == "you" or (guide and a.what is None and a.do != "open"):
             what = a.text if a.do == "you" else a.line()
-            if a.note and a.do != "you":
-                return (a.note if not a.text else ""), None
             pick = await pilot.choose(Card("pick", "这一步请你来做", what, options=(("yes", "做好了"), ("no", "停下")), timeout_s=900))
             if pick != "yes":
                 raise Stopped("停下了")
@@ -350,7 +350,7 @@ class Flows:
     def _window(self, p: Place) -> tuple[WindowInfo | None, str]:
         own = set(self.desk.own_windows())
         windows = [w for w in self.desk.api.windows() if w.hwnd not in own]
-        found = fitting(p, windows)
+        found = fitting(p, windows) if p.title else fitting(p, [w for w in self.desk.api.windows(True) if w.hwnd not in own and not w.title])
         if not found:
             return None, f"没有找到“{p.title or p.app}”这个窗口"
         w = found[0]

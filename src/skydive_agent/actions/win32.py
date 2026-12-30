@@ -189,6 +189,12 @@ class Win32:
             sig(self._shcore, "GetDpiForMonitor", ctypes.c_long, wintypes.HMONITOR, I, ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.UINT))
         except (OSError, AttributeError):
             self._shcore = None
+        self._imm = None
+        try:
+            self._imm = ctypes.WinDLL("imm32")
+            sig(self._imm, "ImmGetDefaultIMEWnd", H, H)
+        except (OSError, AttributeError):
+            self._imm = None
         self._exe_cache: dict[int, tuple[float, str, str]] = {}
 
     # ---------------------------------------------------------------- windows
@@ -261,20 +267,20 @@ class Win32:
         v = wintypes.DWORD()
         return bool(self._dwm) and self._dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(v), 4) == 0 and v.value != 0
 
-    def windows(self) -> list[WindowInfo]:
-        """Ordinary visible top-level windows, front to back."""
+    def windows(self, every: bool = False) -> list[WindowInfo]:
+        """Ordinary visible top-level windows, front to back. `every`: also menus and lists that drop down."""
         found: list[int] = []
 
         def visit(hwnd: int, _l: int) -> bool:
             if self._u.IsWindowVisible(hwnd) and not self._cloaked(hwnd):
                 ex = self._u.GetWindowLongPtrW(hwnd, -20)
-                if not ex & 0x80 or ex & 0x40000:  # skip tool windows unless they ask for a taskbar button
+                if every or not ex & 0x80 or ex & 0x40000:  # skip tool windows unless they ask for a taskbar button
                     found.append(int(hwnd))
             return True
 
         self._u.EnumWindows(self._enum_proto(visit), 0)
         out = [self.info(h) for h in found]
-        return [w for w in out if w.title and (w.minimized or (w.rect[2] > w.rect[0] and w.rect[3] > w.rect[1])) and w.cls not in ("Progman", "WorkerW")]
+        return [w for w in out if (w.title or every) and (w.minimized or (w.rect[2] > w.rect[0] and w.rect[3] > w.rect[1])) and w.cls not in ("Progman", "WorkerW")]
 
     def focus_hwnd(self, hwnd: int) -> int:
         tid = self._u.GetWindowThreadProcessId(hwnd, None)
@@ -350,6 +356,18 @@ class Win32:
 
     def is_down(self, vk: int) -> bool:
         return bool(self._u.GetAsyncKeyState(vk) & 0x8000)
+
+    def swapped_buttons(self) -> bool:
+        """Left-handed mouse: the button on the right clicks."""
+        return bool(self._u.GetSystemMetrics(23))
+
+    def writes_chinese(self, hwnd: int) -> bool:
+        """Is an input method turning letters into characters right now? Then Enter ends a word and not the line."""
+        box = self._imm.ImmGetDefaultIMEWnd(self.focus_hwnd(hwnd) or hwnd) if self._imm else 0
+        if not box:
+            return False
+        ask = lambda what: self.message(int(box), 0x283, what, 0, timeout_ms=60) or 0  # noqa: E731 - WM_IME_CONTROL
+        return bool(ask(5)) and bool(ask(1) & 1)
 
     def tick_ms(self) -> int:
         return int(self._k.GetTickCount64())

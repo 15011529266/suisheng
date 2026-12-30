@@ -144,6 +144,20 @@ class Programs:
             return Found(scored[0][2].name, app=scored[0][2], exes=exes, sure=best >= 0.9)
         return Found(name, options=tuple(a.name for a in list(reversed(distinct.values()))[:4]), sure=False)
 
+    def startable(self, w: WindowInfo, said: str = "") -> str:
+        """The name under which this program can be started again. "" when it is in no list."""
+        tail = re.split(r"\s[-–—|]\s", w.title)[-1]
+        for name in filter(None, (app_name(w), said, tail, w.exe.removesuffix(".exe"))):
+            names, exes = _group(name)
+            if exes and w.exe not in exes:
+                continue
+            hit = self._installed(name, names, exes)
+            if hit is not None and hit.app is not None and hit.sure:
+                return hit.app.name
+            if builtin := next((x for x in names if x in BUILTIN), ""):
+                return builtin
+        return ""
+
     # ------------------------------------------------------------------ starting
     def start(self, name: str, known: Mapping[int, str]) -> Start:
         """Switch to the program, or start it. `known` holds the windows (and titles) from before."""
