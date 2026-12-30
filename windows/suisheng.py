@@ -421,15 +421,22 @@ class App:
             self.quit()
 
 
+_ROOTS: list[tk.Tk] = []  # kept to the end: Tcl ends the whole program when another thread clears one away
+
+
 def window() -> tk.Tk:
     """The first window. Now and then Windows keeps a file of the library back for a moment, right after an installation above all."""
-    for _ in range(4):
+    for again in (True, True, True, True, False):
         try:
-            return tk.Tk()
+            root = tk.Tk()
+            _ROOTS.append(root)
+            return root
         except tk.TclError as exc:
+            if not again:
+                raise
             print(f"[SuiSheng] No window yet: {str(exc)[:200]}", flush=True)
             time.sleep(0.3)
-    return tk.Tk()
+    raise AssertionError
 
 
 def main() -> int:

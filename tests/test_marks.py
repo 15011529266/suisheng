@@ -42,10 +42,19 @@ def test_columns_of_a_file_list_do_not_use_up_the_numbers():
     tools = [btn(n, 110 + i * 90, 100) for i, n in enumerate(("新建", "剪切", "复制", "粘贴", "排序", "查看"))]
     places = [Control("treeitem", n, (110, 200 + i * 32, 240, 228 + i * 32), can=frozenset({"select"})) for i, n in enumerate(("主文件夹", "桌面", "下载", "文档", "图片"))]
     alone = Control("edit", "版本号", (900, 700, 1000, 724), value="1.0", readonly=True)
-    marks = choose([*files, *tools, *places, alone], WIN)
+    files += [Control("edit", "名称", (295, 172 + i * 28, 525, 196 + i * 28), value=f"文件夹{i}") for i in range(24)]  # may be changed, but only after F2
+    bar = [Control(kind, n, (868, y, 885, y + h), can=frozenset({"invoke"})) for kind, n, y, h in (("button", "上一行", 165, 17), ("thumb", "位置", 182, 200), ("button", "下一页", 382, 400), ("button", "下一行", 782, 17))]
+    marks = choose([*files, *tools, *places, *bar, alone], WIN)
     names = [m.name for m in marks]
     assert len(names) == 24 + 6 + 5 + 1 and not {"名称", "修改日期", "类型", "大小"} & set(names) and not alone.editable
-    assert choose([replace(files[1], readonly=False, can=frozenset({"value"})), files[0]], WIN)[1].control.editable  # being renamed
+    assert choose([replace(files[1], readonly=False, focused=True), files[0]], WIN)[1].control.editable  # being renamed
+
+
+def test_what_is_in_a_closed_list_box_gets_no_number_of_its_own():
+    box = Control("combobox", "缩放", (400, 300, 600, 340), can=frozenset({"expand"}))
+    chosen, below = Control("listitem", "100%", (416, 310, 540, 330)), Control("listitem", "125%", (400, 345, 600, 375))
+    slider = Control("thumb", "音量", (700, 300, 712, 324))
+    assert [m.name for m in choose([box, chosen, below, slider, btn("确定", 900, 700)], WIN)] == ["缩放", "音量", "125%", "确定"]
 
 
 def test_window_buttons_do_not_make_a_window_readable():

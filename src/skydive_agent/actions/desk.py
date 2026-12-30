@@ -850,8 +850,7 @@ class Desk:
         kind = target_kind(w.exe, w.cls, password=bool(focus and focus.password))
         before = self._value(focus) if focus is not None and ("value" in focus.can or focus.value) else None
         if verb == "fill":
-            self.guard.check_keys(control=True)
-            self.hands.send(chord_events([VK_CONTROL, 0x41]))
+            self._select_all(focus)
             before = ""
         return _Typing(verb, "keys", focus, before=before, stream=TextStream(self.writer, kind=kind))
 
@@ -928,8 +927,7 @@ class Desk:
                     return ActResult(False, "cancelled" if self._cancel.is_set() else "error", res.error, name=name)
                 verify = self._check_text(t)
                 if verify == "mismatch" and t.before == "" and not self._is_auto_format(t):
-                    self.guard.check_keys(control=True)
-                    self.hands.send(chord_events([VK_CONTROL, 0x41]))
+                    self._select_all(t.control)
                     again = self.writer.write(t.text, kind=t.stream.kind)
                     verify = self._check_text(t) if again.ok else "mismatch"
                 note = "" if verify != "mismatch" else "输入框里的内容和要输入的不完全一样，可能是软件自动改了格式"
@@ -971,7 +969,15 @@ class Desk:
             still = still + 1 if value == seen else 0
             seen = value
             self._sleep(0.02)
+        if verdict == "mismatch" and t.verb == "type" and t.before == "" and seen and len(seen) >= VALUE_LIMIT and same_text(t.text.replace("\r\n", "\n")[: len(seen.replace("\r\n", "\n"))], seen):
+            return "unknown"  # the beginning is right, and the program does not tell more
         return verdict
+
+    def _select_all(self, c: Control | None) -> None:
+        self.guard.check_keys(control=True)
+        if c is not None:
+            self.background.select_all(c)
+        self.hands.send(chord_events([VK_CONTROL, 0x41]))
 
     def _value(self, c: Control) -> str | None:
         """All that is in a text box. None when only a part of it can be read."""

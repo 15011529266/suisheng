@@ -94,8 +94,8 @@ def test_text_arrives_letter_by_letter(real, form, name):
     res = r.do("type", "正文", text=text)
     assert res.ok, res
     r.desk.end_task()
-    got = until(lambda: (t := f.text("正文")) and (same_text(text, t) or len(t) >= len(text)) and t, 5)
-    assert got.replace("\r\n", "\n") == text
+    got = until(lambda: (t := f.text("正文").replace("\r\n", "\n")) and len(t) >= len(text) and t, 5)
+    assert got == text
     note(f"输入 {name}：{len(text)} 字 {res.ms:.0f} 毫秒，方式 {res.how}，核对 {res.verify}")
 
 
@@ -105,15 +105,30 @@ def test_a_thousand_letters_take_less_than_a_fifth_of_a_second(real, form):
     r.do("click", "正文")
     times = []
     for _ in range(5):
-        r.do("press", keys="ctrl+a")
-        r.do("press", keys="delete")
+        assert r.do("fill", "正文", text="").ok
+        until(lambda: f.text("正文") == "", 5)
+        r.do("click", "正文")
         start = time.perf_counter()
         res = r.do("type", text=LONG[:1000])
         times.append((time.perf_counter() - start) * 1000)
         assert res.ok, res
-        until(lambda: same_text(LONG[:1000], f.text("正文")), 5)
+        until(lambda: len(f.text("正文")) >= 1000, 5)
+        assert same_text(LONG[:1000], f.text("正文"))
     note(f"1000 字：{sorted(times)[2]:.0f} 毫秒（5 次的中位数，含核对）")
     assert sorted(times)[2] < 1000
+
+
+def test_new_text_takes_the_place_of_the_old_one_with_the_keyboard_too(real, form, monkeypatch):
+    """The box with several lines in this window does not know Ctrl+A."""
+    r, f = real(), form()
+    r.on(f)
+    assert r.do("type", "正文", text="旧的内容").ok
+    until(lambda: f.text("正文") == "旧的内容", 5)
+    monkeypatch.setattr(r.desk.background, "set_text", lambda *_a: False)
+    r.on(f)
+    res = r.do("fill", "正文", text="新的一行\n第二行")
+    assert res.ok and res.how != "value", res
+    until(lambda: same_text("新的一行\n第二行", f.text("正文")), 5)
 
 
 def test_the_clipboard_is_given_back(real, form):

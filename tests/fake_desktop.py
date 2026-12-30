@@ -39,6 +39,7 @@ class Control:
     accepts_value: bool = True
     slow: int = 0  # letters that appear between two looks, 0: all at once
     shown: int = 0
+    cut: int = 0  # the program tells no more letters than this
     checked: bool = False
     chosen: bool = False
     open: bool = False
@@ -543,7 +544,7 @@ class FakeUia:
         if c.slow:
             c.shown = min(len(c.text), c.shown + c.slow)
             return c.text[: c.shown]
-        return c.text
+        return c.text[: c.cut or None]
 
     def refresh(self, el: FakeElement) -> uia.Control | None:
         return self._control(el.w, el.c) if el.w in self.d.stack and el.c in el.w.controls else None

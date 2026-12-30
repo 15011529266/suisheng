@@ -100,9 +100,9 @@ jobs:
           $py = "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe"
           pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest pluggy iniconfig pygments colorama
           $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
-          & $py -m pytest -q -p no:cacheprovider -p no:faulthandler tests\windows
+          & $py -m pytest -q -p no:cacheprovider -p no:faulthandler --tb=no tests\windows
           $code = $LASTEXITCODE
-          Get-Content dist\real\notes.txt, dist\real\crash.txt -Encoding utf8 -ErrorAction SilentlyContinue
+          Get-Content dist\real\notes.txt, dist\real\failed.txt, dist\real\crash.txt -Encoding utf8 -ErrorAction SilentlyContinue
           exit $code
       - name: The other tests, with the same Python
         if: ${{ !cancelled() }}

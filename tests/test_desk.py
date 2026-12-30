@@ -215,6 +215,15 @@ def test_long_texts_are_compared_to_the_end(before, text):
     assert res.ok and res.verify == "ok" and box.text == before + text, (res, len(box.text))
 
 
+def test_a_program_that_tells_only_the_beginning_is_not_written_to_twice():
+    k = Kit(form())
+    box = k.control("正文")
+    box.patterns, box.cut = {"value", "text"}, 4096
+    k.see()
+    res = k.do("type", "正文", text="很长的文章。" * 900)
+    assert res.ok and res.verify == "unknown" and box.text == "很长的文章。" * 900
+
+
 def test_fill_works_while_the_user_types_elsewhere():
     k = Kit(form(), notepad())
     k.see()

@@ -4,7 +4,7 @@ from __future__ import annotations
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any
 
-from .locator import PAT_EXPAND, PAT_INVOKE, PAT_LEGACY, PAT_SCROLL, PAT_SELECT, PAT_TOGGLE, PAT_VALUE, Control, Locator
+from .locator import PAT_EXPAND, PAT_INVOKE, PAT_LEGACY, PAT_SCROLL, PAT_SELECT, PAT_TOGGLE, PAT_TEXT, PAT_VALUE, Control, Locator
 
 EM_SETSEL, EM_REPLACESEL, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT = 0xB1, 0xC2, 0x0D, 0x0E, 0x0C
 
@@ -90,6 +90,20 @@ class Background:
             crlf = text.replace("\r\n", "\n").replace("\n", "\r\n")
             return self.api.message_text(c.hwnd, WM_SETTEXT, 0, crlf) is not None
         return False
+
+    def select_all(self, c: Control) -> bool:
+        """Select what is in a text box. Older programs do not know Ctrl+A in a box with several lines."""
+        if c.ref is None:
+            return False
+
+        def job(u: Any) -> bool:
+            u.pattern(c.ref, PAT_TEXT, "IUIAutomationTextPattern").DocumentRange.Select()
+            return True
+
+        try:
+            return self.locator.act(job, timeout=0.9)
+        except Exception:  # noqa: BLE001 - the key is pressed anyway
+            return False
 
     def append_text(self, c: Control, text: str) -> bool:
         """Insert at the caret of a classic edit box without focusing it."""

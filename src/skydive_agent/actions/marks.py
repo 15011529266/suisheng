@@ -10,7 +10,7 @@ import io
 import re
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -107,11 +107,35 @@ def merge(controls: Iterable[Control], lines: Iterable[TextLine], window: Rect) 
     return items
 
 
+def _targets(items: Sequence[Control]) -> list[Control]:
+    """Without the parts of a control that do nothing the control itself would not do."""
+    entries = [c for c in items if c.type in ("listitem", "treeitem", "cell")]
+    boxes = [c for c in items if c.type == "combobox"]
+    buttons = [c for c in items if c.type == "button"]
+
+    def within(c: Control, those: list[Control], fits: Callable[[Control], bool] = lambda _o: True) -> bool:
+        return any(o is not c and area(o.rect) >= area(c.rect) and _overlap(o.rect, c.rect) > 0.85 and fits(o) for o in those)
+
+    def beside(b: Control, t: Control) -> bool:  # an arrow of the scroll bar that the thumb belongs to
+        (l, u, r, d), (tl, tu, tr, td) = b.rect, t.rect
+        return max(abs(l - tl), abs(r - tr)) <= 2 or max(abs(u - tu), abs(d - td)) <= 2
+
+    parts: set[int] = set()
+    for t in items:
+        if t.type == "thumb" and len(arrows := [b for b in buttons if beside(b, t)]) >= 2:
+            parts |= {id(t), *map(id, arrows)}
+    return [
+        c for c in items
+        if id(c) not in parts
+        # The columns of a file list: a click on the entry does the same, unless its name is being changed.
+        and not (c.type == "edit" and not c.focused and within(c, entries, lambda e, c=c: c.readonly or bool(c.value) and c.value == e.name))
+        and not (c.type in ("listitem", "text") and within(c, boxes))
+    ]
+
+
 def choose(items: Sequence[Control], window: Rect, *, limit: int = MAX_MARKS, first: int = 1) -> list[Mark]:
     """Drop duplicates, keep the most useful ones, number them in reading order."""
-    # The columns of a file list: they can only be read, and a click on the entry itself does the same.
-    entries = [c for c in items if c.type in ("listitem", "treeitem", "cell")]
-    items = [c for c in items if not (c.type == "edit" and c.readonly and any(area(e.rect) >= area(c.rect) and _overlap(e.rect, c.rect) > 0.85 for e in entries))]
+    items = _targets(items)
     ranked = sorted(items, key=lambda c: (_rank(c, window), is_window_button(c, window)))
     kept: list[Control] = []
     cells: dict[tuple[int, int], list[Control]] = {}

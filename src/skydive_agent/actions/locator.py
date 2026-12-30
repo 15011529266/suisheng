@@ -317,14 +317,19 @@ class _Uia:
 
     def text(self, ref: Any) -> str | None:
         """The whole content of a text box, however long. None when the program does not tell."""
+        best: str | None = None
         for pid, name in ((PAT_VALUE, "IUIAutomationValuePattern"), (PAT_TEXT, "IUIAutomationTextPattern")):
             try:
                 p = self.pattern(ref, pid, name)
-                if p is not None:
-                    return str(p.CurrentValue or "" if pid == PAT_VALUE else p.DocumentRange.GetText(50_000) or "")
+                if p is None:
+                    continue
+                got = str(p.CurrentValue or "" if pid == PAT_VALUE else p.DocumentRange.GetText(50_000) or "")
             except Exception:  # noqa: BLE001 - offered, but not answered
                 continue
-        return None
+            best = got if best is None or len(got) > len(best) else best
+            if len(best) < VALUE_LIMIT:
+                break  # some programs cut a long value short, so only a long one is asked for in both ways
+        return best
 
     def refresh(self, ref: Any) -> Control | None:
         """Read one control again; None when it is gone."""
