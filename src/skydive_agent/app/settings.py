@@ -27,6 +27,7 @@ MODES = {"drive": "接管", "plan": "先看计划", "guide": "画圈引导"}
 LEVELS = {"smart": "智能", "every": "每步都问", "never": "不问"}
 HOTKEYS = {"ctrl+space": "Ctrl + 空格", "alt+space": "Alt + 空格", "ctrl+alt+space": "Ctrl + Alt + 空格", "ctrl+shift+space": "Ctrl + Shift + 空格", "f9": "F9"}
 LISTEN = {"short": "说完自动关", "always": "一直听"}
+USES = {"both": "两边配合", "cloud": "只用云端", "local": "只用本地"}
 
 
 class KeyBox(Protocol):
@@ -114,6 +115,7 @@ class VendorChoice:
     key: str = field(default="", repr=False)
     on_this_pc: bool = False
     coords: dict[str, str] = field(default_factory=dict)
+    tested: dict[str, str] = field(default_factory=dict)  # model -> milliseconds for one answer, "-1" when it failed the test picture
     num_ctx: int = 0
 
 
@@ -122,6 +124,7 @@ class Settings:
     # model
     vendor: str = ""  # "" until the user has chosen one
     vendors: dict[str, VendorChoice] = field(default_factory=dict)
+    use: str = "both"  # when a cloud and a local model are set up
     token_limit: int = 0  # per task, 0: no limit
     # working
     mode: str = "drive"
@@ -154,12 +157,25 @@ class Settings:
     def choice(self, vendor: str = "") -> VendorChoice:
         return self.vendors.setdefault(vendor or self.vendor, VendorChoice())
 
-    def model(self) -> ModelSettings | None:
+    @property
+    def has_local(self) -> bool:
+        return "ollama" in self.vendors and bool(self.vendors["ollama"].model)
+
+    def lead(self) -> ModelSettings | None:
+        """The model that does the work."""
+        return self.model("ollama" if self.use == "local" and self.vendor and self.has_local else "")
+
+    def helper(self) -> ModelSettings | None:
+        """The local model that helps the one in the cloud."""
+        return self.model("ollama") if self.use == "both" and self.vendor not in ("", "ollama") and self.has_local else None
+
+    def model(self, vendor: str = "") -> ModelSettings | None:
         """What the model factory needs, or None as long as nothing was chosen."""
-        if self.vendor not in VENDORS:
+        vendor = vendor or self.vendor
+        if vendor not in VENDORS:
             return None
-        c = self.choice()
-        return ModelSettings(vendor=self.vendor, model=c.model, strong=c.strong, base_url=c.base_url, key=c.key, on_this_pc=c.on_this_pc,
+        c = self.choice(vendor)
+        return ModelSettings(vendor=vendor, model=c.model, strong=c.strong, base_url=c.base_url, key=c.key, on_this_pc=c.on_this_pc,
                              coords=dict(c.coords), **({"num_ctx": c.num_ctx} if c.num_ctx else {}))
 
     def rules(self) -> AppRules:
@@ -230,7 +246,7 @@ class Store:
                     if not c.key:
                         self.note = f"{VENDORS[name].title}的 key 在这台电脑上解不开，请重新填一次"
                 s.vendors[name] = c
-        for name, allowed in (("mode", MODES), ("confirm", LEVELS), ("hotkey", HOTKEYS), ("listen", LISTEN)):
+        for name, allowed in (("mode", MODES), ("confirm", LEVELS), ("hotkey", HOTKEYS), ("listen", LISTEN), ("use", USES)):
             if getattr(s, name) not in allowed:
                 setattr(s, name, getattr(Settings(), name))
         if s.vendor not in VENDORS:

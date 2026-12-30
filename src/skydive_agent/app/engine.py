@@ -46,8 +46,10 @@ from ..agent.pilot import Card, Pilot, PilotSettings, PilotUI
 from ..agent.steering import Instruction, classify, tidy
 from ..config import ASRConfig
 from ..llm.catalog import ModelSettings, create_model
+from ..llm.check import check, check_settings
 from ..llm.errors import ModelError
 from ..llm.ollama import Ollama
+from ..llm.router import Crew
 from ..safety.gate import Gate
 from ..safety.privacy import Sent, Shield
 from ..skills.dictation import is_start, is_stop
@@ -141,6 +143,7 @@ class Engine(PilotUI):
         self._cards: dict[int, tuple[Card, asyncio.Future[str]]] = {}
         self._ids = itertools.count(1)
         self._models: tuple[Any, Any] | None = None
+        self._crew: Crew | None = None  # the same two and the local model that helps them
         self._no_model = NO_MODEL
         self._by_voice = False
         self._mic_was_on = False
@@ -187,7 +190,8 @@ class Engine(PilotUI):
         self.desk = parts.desk
         self.skills = Skills(self.desk, system=parts.system, board=parts.board, settings=s.skills(), data_dir=self.store.folder)
         self.gate = Gate(s.confirm, self.shield.rules)
-        self.pilot = Pilot(self.desk, self, self._quick, strong=self._strong, gate=self.gate, skills=self.skills, settings=PilotSettings(s.mode, token_limit=s.token_limit))
+        self.pilot = Pilot(self.desk, self, self._quick, strong=self._strong, gate=self.gate, skills=self.skills, settings=PilotSettings(s.mode, token_limit=s.token_limit),
+                           crew=lambda: self._crew)
         self.desk.monitor.on_escape = lambda: self.call(self.pilot.stop, "按 Esc 停下了")
         self.speaker = parts.speaker or Speaker(changed=lambda on: self.emit("speaking", on), trouble=lambda text: self.emit("notice", text, "info"))
         self.listener = self._make_listener(parts)
@@ -226,7 +230,7 @@ class Engine(PilotUI):
         self.skills.close()
         for job in list(self._jobs):
             job.cancel()
-        for model in set(self._models or ()):
+        for model in self._crew.models if self._crew else ():
             await model.aclose()
 
     def call(self, fn: Callable[..., Any], *args: Any) -> Future[Any]:
@@ -268,8 +272,8 @@ class Engine(PilotUI):
 
     def _make_models(self) -> None:
         """Create the clients for the current settings."""
-        old, self._models = self._models, None
-        chosen = self.settings.model()
+        old, self._models, self._crew = self._crew, None, None
+        chosen, helper = self.settings.lead(), self.settings.helper()
         self._no_model = NO_MODEL if chosen is None else f"{chosen.ready()}，请到设置里补上"
         if chosen is not None and not chosen.ready():
             try:
@@ -283,8 +287,49 @@ class Engine(PilotUI):
                     self._later(strong.aclose())
                     strong = quick
                 self._models = quick, strong
-        for model in set(old or ()):
+                self._crew = Crew(quick, strong, self._make_helper(helper) if helper is not None else None)
+                for model, setup in ((quick, chosen), (self._crew.helper, helper)):
+                    if model is not None and (ms := self.settings.vendors[setup.vendor].tested.get(model.model)):
+                        self._crew.ms[model.name] = float(ms)
+        for model in old.models if old else ():
             self._later(model.aclose())
+
+    def _make_helper(self, setup: ModelSettings) -> Any:
+        try:
+            return create_model(setup, shield=self.shield)
+        except (ModelError, ImportError) as exc:
+            print(f"[SuiSheng] No local helper: {exc}", flush=True)
+            return None
+
+    async def _measure_helper(self) -> None:
+        """A helper that nobody has tested yet: is it good and fast enough to take over simple steps?"""
+        crew = self._crew
+        if crew is None or crew.helper is None or crew.helper.name in crew.ms:
+            return
+        await self.pilot.wait()
+        report = await check(crew.helper)
+        if not report.ok and not report.total_ms:
+            return  # Ollama is not running; that says nothing about the model
+        crew.ms[crew.helper.name] = report.total_ms if report.ok else -1.0
+        c = self.settings.vendors["ollama"]
+        c.tested[crew.helper.model] = f"{crew.ms[crew.helper.name]:.0f}"
+        if report.coords:
+            c.coords[crew.helper.model] = report.coords
+        print(f"[SuiSheng] Local helper {crew.helper.model}: {c.tested[crew.helper.model]} ms", flush=True)
+        await self._save()
+
+    def team_note(self) -> str:
+        """How the two models share the work at the moment, for the settings page."""
+        crew = self._crew
+        if crew is None or crew.helper is None:
+            return ""
+        mine, other = crew.ms.get(crew.helper.name), crew.ms.get(crew.main.name)
+        if mine is None:
+            return "正在测试本地模型的速度…"
+        if mine < 0:
+            return "本地模型没有通过测试图片，只用在不能发给云端的窗口"
+        speed = f"本地模型一次约 {mine / 1000:.1f} 秒" + (f"，云端约 {other / 1000:.1f} 秒" if other and other > 0 else "")
+        return speed + ("。简单操作由本地做" if crew.quick else "。本地比较慢，只用在不能发给云端的窗口")
 
     async def _change_model(self) -> None:
         """A running task keeps its model until it is finished."""
@@ -293,13 +338,14 @@ class Engine(PilotUI):
         await self._warm_model()
 
     async def _warm_model(self) -> None:
-        if self._models is not None and self._models[0].local:
-            await self._models[0].warm_up()  # a local model needs time to get into the memory of the graphics card
+        # A local model needs time to get into the memory of the graphics card.
+        for model in (self._crew.main, self._crew.helper) if self._crew is not None else ():
+            if model is not None and model.local:
+                await model.warm_up()
+        await self._measure_helper()
 
     async def check_model(self, chosen: ModelSettings) -> Any:
         """The "test connection" button."""
-        from ..llm.check import check_settings
-
         return await check_settings(chosen)
 
     async def local_models(self) -> tuple[str, list[str]]:
@@ -345,7 +391,7 @@ class Engine(PilotUI):
         self.pilot.settings = replace(self.pilot.settings, mode=s.mode, token_limit=s.token_limit)
         self.skills.settings, self.skills.files.allowed = s.skills(), list(s.folders)
         self.listener.words = list(s.words)
-        if (old.vendor, old.vendors.get(old.vendor)) != (s.vendor, s.vendors.get(s.vendor)):
+        if (old.lead(), old.helper()) != (s.lead(), s.helper()):
             if self.pilot.busy:
                 self.emit("notice", "做完现在的任务就换成新模型", "info")
             self._later(self._change_model())

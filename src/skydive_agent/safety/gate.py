@@ -14,7 +14,7 @@ from .apps import BROWSER_EXES, CHAT_EXES, MAIL_EXES, TERMINAL_EXES, AppRules
 from .commands import explain, forbidden
 
 ALWAYS_ASK = frozenset({"pay", "delete", "shell", "process"})
-READ_ONLY = frozenset({"say", "ask", "note", "done", "fail", "escalate", "plan", "wait", "zoom_in", "annotate", "noop"})
+READ_ONLY = frozenset({"say", "ask", "note", "done", "fail", "escalate", "plan", "next", "wait", "zoom_in", "annotate", "noop"})
 _TITLES = {
     "send": "要发送吗？", "pay": "要付款吗？", "delete": "要删除吗？", "submit": "要提交吗？", "install": "要安装或运行吗？", "account": "要改动账号吗？",
     "share": "要分享出去吗？", "shell": "要运行这条命令吗？", "unknown": "要点这个位置吗？", "tool": "要使用这个工具吗？", "step": "要执行这一步吗？",

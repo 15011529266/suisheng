@@ -22,7 +22,7 @@ if __package__:
 else:
     import look as lk
 
-from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, Settings, VendorChoice
+from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, USES, Settings, VendorChoice
 from skydive_agent.llm.catalog import VENDORS, ModelSettings
 from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
 
@@ -155,6 +155,7 @@ class SettingsPage(Page):
             look.button(grid, SHORT.get(v, VENDORS[v].short), lambda v=v: self._vendor(v), "chosen" if v == s.vendor else "plain", width=139, height=38).grid(row=i // 4, column=i % 4, padx=(0, sp(8)), pady=sp(4))
         if s.vendor:
             (self._ollama if s.vendor == "ollama" else self._online)()
+            self._team()
         panel = self.section("用量")
         look.dropdown(self.row(panel, "单个任务最多用多少 token", "到了就停下来问你要不要继续"), LIMITS, str(s.token_limit), lambda v: self.put(token_limit=int(v)), width=150).pack()
 
@@ -163,6 +164,26 @@ class SettingsPage(Page):
         self.s.choice(vendor)
         self.send()
         self.draw()
+
+    def _team(self) -> None:
+        """A cloud and a local model together."""
+        look, sp, s = self.look, self.look.sp, self.s
+        panel = self.section("云端和本地一起用")
+        if s.vendor == "ollama" or not s.has_local:
+            other = "再选一个云端模型并填好 key" if s.vendor == "ollama" else "再选“本地模型”，下载一个"
+            look.label(panel, f"{other}，就能让两边配合：简单操作在本机做，复杂的由云端想办法，密码管理器和网银这类窗口只给本地看。", 13, "soft", width=sp(560)).pack(anchor="w", pady=sp(8))
+            return
+        look.segmented(self.row(panel, "怎么分工", "两边配合：云端想步骤，本机照着做"), list(USES.items()), s.use, lambda v: (self.put(use=v), self.draw())).pack()
+        self._note = look.label(panel, self.engine.team_note() if s.use == "both" else "画面都不发到网上" if s.use == "local" else "", 12, "soft", width=sp(560))
+        self._note.pack(anchor="w", pady=(0, sp(8)))
+        self._watch_team(self._note)
+
+    def _watch_team(self, note: tk.Label) -> None:
+        """The measured speed arrives a little later."""
+        if note.winfo_exists():
+            if self.s.use == "both" and (text := self.engine.team_note()) and text != note.cget("text"):
+                note.configure(text=text)
+            self.root.after(700, self._watch_team, note)
 
     def _online(self) -> None:
         look, sp, s = self.look, self.look.sp, self.s
@@ -230,6 +251,10 @@ class SettingsPage(Page):
                 if report.coords:
                     c.coords[c.model or VENDORS[self.s.vendor].fast] = report.coords
                 c.base_url = report.base_url or c.base_url
+                self.send()
+            if report and self.s.vendor and (report.ok or report.total_ms):
+                c = self.s.choice()
+                c.tested[c.model or VENDORS[self.s.vendor].fast] = f"{report.total_ms:.0f}" if report.ok else "-1"
                 self.send()
 
         btn = look.button(row, "测试连接", run, "primary")

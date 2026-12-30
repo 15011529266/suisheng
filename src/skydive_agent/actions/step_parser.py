@@ -22,9 +22,9 @@ from ..types import ActionCommand
 MAX_STEPS = 5
 
 TEXT_VERBS = frozenset({"type", "fill"})
-_STRING_VERBS = frozenset({"open_app", "open_url", "say", "ask", "note", "done", "fail", "escalate", "plan"})
+_STRING_VERBS = frozenset({"open_app", "open_url", "say", "ask", "note", "done", "fail", "escalate", "plan", "next"})
 _POINTER_VERBS = frozenset({"click", "double_click", "right_click", "middle_click", "move"})
-_FREE_VERBS = frozenset({"say", "note", "plan", "done", "fail", "noop"})  # do not count towards MAX_STEPS
+_FREE_VERBS = frozenset({"say", "note", "plan", "next", "done", "fail", "noop"})  # do not count towards MAX_STEPS
 _SHAPES = frozenset({"circle", "arrow", "bubble", "highlight", "number"})
 _VERB_ALIASES = {
     "reply": "say", "answer": "say", "speak": "say", "tell": "say",

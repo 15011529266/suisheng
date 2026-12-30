@@ -437,6 +437,21 @@ def test_the_connection_test_shows_its_lines_and_keeps_what_it_learned(ui, monke
     assert c.coords == {"a": "pixel"} and c.base_url.startswith("https://dashscope-intl")
 
 
+def test_cloud_and_local_can_share_the_work(ui, monkeypatch):
+    u = ui()
+    u.app.open("settings", "model")
+    page = u.app.pages["settings"]
+    assert "再选“本地模型”" in u.texts(page.win) and "只用本地" not in u.texts(page.win)
+    page.s.choice("ollama").model = "qwen3-vl:4b-instruct"
+    monkeypatch.setattr(u.prog.engine, "team_note", lambda: "本地模型一次约 0.9 秒")
+    page.send()
+    page.draw()
+    assert "本地模型一次约 0.9 秒" in u.texts(page.win)
+    u.click("只用本地", page.win)
+    u.until(lambda: u.prog.engine.settings.use == "local")
+    assert u.prog.engine.settings.lead().vendor == "ollama" and "画面都不发到网上" in u.texts(page.win)
+
+
 def test_changing_the_colors_keeps_everything_in_place(ui):
     u = ui()
     u.app.open("settings", "about")

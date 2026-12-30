@@ -11,6 +11,7 @@ from typing import Any, Iterable
 
 from ..actions.desk import Observation
 from ..actions.marks import Shot, list_marks
+from ..llm.router import HIDDEN, TEAM_RULE
 from ..safety.privacy import data_url
 
 SYSTEM = """你是“随声”，替用户操作这台 Windows 电脑。你会看到当前窗口的截图，控件上标了编号，另附一份编号清单。
@@ -64,6 +65,7 @@ MAX_TOKENS = 8192  # room for a long text to type
 class Turn:
     actions: str
     result: str = ""
+    private: bool = False  # the window must not leave this computer, and neither may what happened in it
 
 
 @dataclass(frozen=True)
@@ -111,6 +113,7 @@ class Dialogue:
     corrections: list[str] = field(default_factory=list)  # valid for the rest of the task
     fresh: list[str] = field(default_factory=list)  # not yet seen by the model
     notes: list[str] = field(default_factory=list)
+    secrets: list[str] = field(default_factory=list)  # notes from windows that must not leave this computer
 
     def head(self) -> str:
         t = time.localtime(self.started)
@@ -130,18 +133,18 @@ class Dialogue:
 
     goal_now: str = ""
 
-    def add(self, actions: str, result: str) -> None:
-        self.turns.append(Turn(actions, result))
+    def add(self, actions: str, result: str, *, private: bool = False) -> None:
+        self.turns.append(Turn(actions, result, private))
 
     def request(self, obs: Observation | None, *, rule: str = "", remark: str = "", mode: str = "drive", think: bool = False, extra: Iterable[Shot] = (),
-                max_tokens: int = MAX_TOKENS) -> Request:
+                max_tokens: int = MAX_TOKENS, system: str = "", local: bool = False) -> Request:
         lines: list[str] = []
         if self.fresh:
             lines.append("【用户刚刚说，优先于原目标】" + "；".join(self.fresh))
         if self.corrections:
             lines.append("用户之前的纠正，仍然有效：" + "；".join(self.corrections))
-        if self.notes:
-            lines.append("你记下的内容：" + "；".join(self.notes))
+        if notes := [*self.notes, *(self.secrets if local else ())]:
+            lines.append("你记下的内容：" + "；".join(notes))
         if rule:
             lines.append(rule)
         if remark:
@@ -150,7 +153,8 @@ class Dialogue:
             lines.append(describe_view(obs))
         lines.append("下一步：")
         shots = (*extra, *obs.shots) if obs is not None else tuple(extra)
-        return Request(self.system, self.head(), tuple(self.turns), "\n".join(lines), shots, think, max_tokens)
+        turns = tuple(self.turns) if local else tuple(Turn(*HIDDEN) if t.private else t for t in self.turns)
+        return Request(system or self.system, self.head(), turns, "\n".join(lines), shots, think, max_tokens)
 
     def seen(self) -> None:
         """The model has read the newest instructions; they stay in force."""
@@ -187,8 +191,8 @@ def describe_view(obs: Observation) -> str:
     return "\n".join(lines)
 
 
-def system_prompt(*, normalized: bool = False, tools: str = "") -> str:
-    text = SYSTEM.replace("{coords}", COORDS_THOUSAND if normalized else COORDS_PIXEL)
+def system_prompt(*, normalized: bool = False, tools: str = "", team: bool = False) -> str:
+    text = SYSTEM.replace("{coords}", COORDS_THOUSAND if normalized else COORDS_PIXEL) + (TEAM_RULE if team else "")
     return f"{text}\n\n可用的工具\n{tools}" if tools else text
 
 

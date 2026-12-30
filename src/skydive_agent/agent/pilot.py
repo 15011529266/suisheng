@@ -21,9 +21,11 @@ from ..actions.screen_feed import Rect
 from ..actions.step_parser import StepEvent, StepParser
 from ..actions.takeover import Takeover
 from ..llm.errors import ModelError
+from ..llm.router import ONE_STEP, Crew, simple
 from ..safety.apps import TERMINAL_EXES, stricter
 from ..safety.gate import READ_ONLY, Decision, Gate, Scene, Target, describe, sensitivity
 from ..types import ActionCommand
+from .ahead import MAX_AHEAD, to_command
 from .dialogue import GUIDE_RULE, PLAN_RULE, Dialogue, system_prompt
 from .progress import EFFECT, POINTER, Step, Verdict, judge, may_repeat, signature
 from .steering import Instruction, SteeringQueue, classify
@@ -137,8 +139,8 @@ class PlanGuard:
 
 class Pilot:
     def __init__(self, desk: Desk, ui: PilotUI, model: Callable[[], Any], *, strong: Callable[[], Any] | None = None, gate: Gate | None = None,
-                 skills: Any = None, settings: PilotSettings | None = None) -> None:
-        self.desk, self.ui, self._model, self._strong = desk, ui, model, strong
+                 skills: Any = None, settings: PilotSettings | None = None, crew: Callable[[], Crew | None] = lambda: None) -> None:
+        self.desk, self.ui, self._model, self._strong, self._crew = desk, ui, model, strong, crew
         self.gate = gate or Gate(rules=desk.shield.rules)
         self.skills, self.settings = skills, settings or PilotSettings()
         self.queue = SteeringQueue(self._on_instruction)
@@ -161,6 +163,7 @@ class Pilot:
         self._before: Any = None
         self._talk: Dialogue | None = None
         self._times: dict[str, float] = {}
+        self._share_out(None)
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
         desk.monitor.on_takeover = self._taken_from_thread
 
@@ -329,9 +332,22 @@ class Pilot:
         self._guide_once = False
         self._task = asyncio.ensure_future(self._run(goal, source))
 
+    def _share_out(self, team: Crew | None) -> None:
+        """Start values for a cloud and a local model working together."""
+        self._team = team
+        self._who: Any = None  # the model that gets the current picture
+        self._local = False  # the local model leads
+        self._cut = False  # the cloud cannot be reached
+        self._private = self._hidden = False  # this window, or one before it, is not for the cloud
+        self._keep: set[str] = set()  # programs that the user wants to show to the local model only
+        self._ahead: list[str] = []  # steps the cloud announced for the next pictures
+        self._coming: list[str] = []
+        self._proven = True
+
     async def _run(self, goal: str, source: str) -> None:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
         self.gate.new_task()
+        self._share_out(None)
         await self.do(self.desk.begin_task)
         self.desk.monitor.start()
         self.ui.task(goal, "running")
@@ -355,7 +371,7 @@ class Pilot:
         finally:
             await self.do(self.desk.end_task)
             self.desk.monitor.stop()
-        self.past = [*self.past, f"{goal[:80]}（{ {'done': '完成', 'failed': '没做成', 'stopped': '中途停下'}[out.state] }{'：' + out.note[:80] if out.note else ''}）"][-3:]
+        self.past = [*self.past, f"{goal[:80]}（{ {'done': '完成', 'failed': '没做成', 'stopped': '中途停下'}[out.state] }{'：' + out.note[:80] if out.note and not self._hidden else ''}）"][-3:]
         self.ui.metrics({"tokens": dict(self.tokens)})
         self.ui.task(goal, out.state, out.note)
         self.ui.state("idle")
@@ -419,9 +435,13 @@ class Pilot:
 
     # ------------------------------------------------------------------ the loop
     async def _work(self, goal: str) -> Outcome:
-        model = self._model()
+        self._model()  # raises when none is set up
+        team = self._crew()
+        self._share_out(team if team is not None and team.helper is not None else None)
+        self._local = self._team is not None and simple(goal)
         self._plan, self._guide_once = None, asks_where(goal)
-        talk = self._talk = Dialogue(goal, system_prompt(normalized=model.camera.normalized, tools=self.skills.prompt() if self.skills else ""), tuple(self.past))
+        talk = self._talk = Dialogue(goal, "", tuple(self.past))
+        tools, rules = self.skills.prompt() if self.skills else "", {}
         last: Observation | None = None
         zoom: Rect | None = None
         claim, stuck, empty, repeats, prev_sig, strong = "", 0, 0, 0, "", False
@@ -439,21 +459,52 @@ class Pilot:
                     if not await self._go_on(f"这个任务已经用了 {self.tokens['in'] + self.tokens['out']} 个 token，到了你设的上限"):
                         return Outcome("stopped", "到了用量上限，先停下了")
                     limit *= 2
+                was_private = self._private
+                self._who = self._pick()
                 obs = await self._observe(zoom)
-                zoom = None
+                zoom, order, trouble = None, "", False
                 verdict = Verdict("ok")
                 if last is not None and (self._steps or self._raw):
                     obs, verdict = await self._effect(last, obs)
-                    talk.add("\n".join(self._raw), self._result(self._steps, verdict))
+                    # What happens in a private window stays here, also what it says after a step from outside.
+                    talk.add("\n".join(self._raw), self._result(self._steps, Verdict("ok") if self._private and not was_private else verdict), private=was_private)
                     sig = signature(self._steps)
                     repeats = repeats + 1 if sig and sig == prev_sig else 0
                     prev_sig = sig
                     bad = verdict.stuck or repeats >= 2 or any(not s.ok for s in self._steps)
-                    stuck = stuck + 1 if bad else 0
+                    stuck, trouble = stuck + 1 if bad else 0, bad or verdict.kind == "switched"
                     if stuck >= 5:
                         return Outcome("failed", f"换了几种办法还是不行，卡在：{next((s.text for s in reversed(self._steps) if s.cmd.verb in EFFECT), '看不懂的画面')}")
                 self._steps, self._raw = [], []
-                remarks = [self._remark] if self._remark else []
+                if self._team is not None:
+                    if trouble and (self._ahead or self._local):
+                        obs = await self._hand_over(obs)
+                    if self._ahead:
+                        line = self._ahead[0]
+                        mode = self.mode(obs)
+                        if self._private or mode == "guide" or (mode == "plan" and self._plan is None):
+                            self._ahead.clear()
+                        elif (cmd := to_command(line, obs)) is not None and cmd.verb == "done":
+                            self._ahead.clear()
+                            if self._proven:
+                                return self._finish(str(cmd.args.get("text") or ""), "done")
+                            claim = "done"
+                        elif cmd is not None:
+                            self._ahead.pop(0)
+                            self._before, last, claim = None, obs, ""
+                            await self._command(cmd, obs, mode, talk, [])
+                            if acted := [s for s in self._steps if s.cmd.verb in EFFECT]:
+                                self._proven = self._proven and all(s.sure for s in acted)
+                                await self._settle(acted[-1])
+                            continue
+                        elif self._team.quick:
+                            order, self._who = self._ahead.pop(0), self._team.helper
+                            obs = await self._observe()
+                        else:
+                            self._ahead.clear()
+                helping = self._team is not None and self._who is self._team.helper
+                remarks = [ONE_STEP.format(step=_plan_text(order))] if order else []
+                remarks += [self._remark] if self._remark else []
                 self._remark = ""
                 if claim:
                     remarks.append("你刚才说已经完成。请看图确认：确实达成就输出 done，否则接着做。")
@@ -464,13 +515,30 @@ class Pilot:
                 hard = stuck >= 2 or strong
                 mode = self.mode(obs)
                 rule = GUIDE_RULE if mode == "guide" else PLAN_RULE if mode == "plan" and self._plan is None else ""
-                extra: tuple[Shot, ...] = (replace(last.shots[0], name="before"),) if hard and last is not None and last.shots and last.policy == "send" else ()
-                request = talk.request(obs, rule=rule, remark="\n".join(remarks), mode=mode, think=hard, extra=extra)
+                extra: tuple[Shot, ...] = (replace(last.shots[0], name="before"),) if hard and last is not None and last.shots and last.policy == "send" and (helping or not was_private) else ()
+                unit = (self._who.camera.normalized, self._team is not None and not helping)
+                if unit not in rules:
+                    rules[unit] = system_prompt(normalized=unit[0], tools=tools, team=unit[1])
+                request = talk.request(obs, rule=rule, remark="\n".join(remarks), mode=mode, think=hard, extra=extra, system=rules[unit], local=helping or self._who.local)
                 last, claim, strong = obs, "", False
-                end = await self._turn(talk, request, obs, mode, hard)
+                try:
+                    end = await self._turn(talk, request, obs, mode, hard)
+                except ModelError as exc:
+                    if self._team is None or not await self._replace_model(exc, helping, goal):
+                        raise
+                    continue
                 talk.seen()
                 acted = [s for s in self._steps if s.cmd.verb in EFFECT]
                 empty = 0 if acted or end.kind or self._raw else empty + 1
+                self._proven = all(s.sure for s in acted) and (self._proven or not order)
+                if self._team is not None and not helping:
+                    self._ahead = self._coming[:MAX_AHEAD] if end.kind == "" else []
+                elif helping and not self._private and not self._cut:
+                    if end.kind in ("fail", "escalate") or empty or (order and end.kind in ("ask", "zoom")) or (order and not acted):
+                        await self._hand_over(None)
+                        self._remark, empty, end = f"本机助手没有做成这一步：{_plan_text(order)}。" if order else "", 0, TurnEnd()
+                    elif order and end.kind == "done":
+                        end = TurnEnd()
                 if empty >= 3:
                     return Outcome("failed", "模型没有给出可以执行的动作，可以换一个模型试试")
                 if end.kind == "done":
@@ -484,6 +552,8 @@ class Pilot:
                 elif end.kind == "plan":
                     if not await self._approve(end.text, obs):
                         return Outcome("stopped", "计划没有执行")
+                    if self._team is not None and self._plan is not None and not self._private:
+                        self._ahead, self._remark, self._proven = list(self._plan.lines), "", False
                 elif end.kind == "zoom" and end.box is not None:
                     key = (end.box[0] // 80, end.box[1] // 80)
                     zooms[key] = zooms.get(key, 0) + 1
@@ -499,9 +569,48 @@ class Pilot:
                 if self._stopping:
                     raise Stopped(self._stopping) from None
                 if last is not None and (self._raw or self._steps):
-                    talk.add("\n".join(self._raw), self._result(self._steps, Verdict("ok"), cut=True))
+                    talk.add("\n".join(self._raw), self._result(self._steps, Verdict("ok"), cut=True), private=self._private)
                 self._steps, self._raw, claim = [], [], ""
+                self._ahead.clear()
         return Outcome("failed", "")
+
+    # ------------------------------------------------------------------ a cloud and a local model together
+    def _pick(self) -> Any:
+        """Who gets the next picture."""
+        t = self._team
+        return t.helper if t is not None and (self._cut or (self._local and t.quick)) else self._model()
+
+    async def _hand_over(self, obs: Observation | None) -> Any:
+        """The local model or the plan got stuck: from here on the cloud model leads again."""
+        self._ahead.clear()
+        self._local = False
+        if obs is None or self._team is None or self._private or self._cut or self._who is not self._team.helper:
+            return obs
+        self._who = self._model()
+        return await self._observe()
+
+    async def _replace_model(self, exc: ModelError, helping: bool, goal: str) -> bool:
+        """One of the two models does not answer. Can the other one go on?"""
+        if helping:
+            if self._private or self._cut:
+                return False  # nobody else may look at this window, or nobody else is there
+            self.ui.state("working", "本地 AI 没有回应，改用云端")
+            self._share_out(None)
+            return True
+        if not simple(goal):
+            pick = await self.choose(Card("pick", "云端模型用不了", str(exc), options=(("local", "用本地 AI 接着做"), ("again", "再试一次"), ("no", "停下")), timeout_s=300))
+            if pick != "local":
+                return pick == "again"
+        self.ui.state("working", "云端用不了，先用本地 AI")
+        self._cut = True
+        self._ahead.clear()
+        return True
+
+    @property
+    def _stays_here(self) -> bool:
+        """Results of tools are only read by a model on this computer."""
+        who = self._who or self._model()
+        return bool(who.local) and (self._team is None or self._private)
 
     def _finish(self, text: str, state: str) -> Outcome:
         if text:
@@ -511,6 +620,7 @@ class Pilot:
     def _steering(self, talk: Dialogue) -> None:
         self._news.clear()
         for ins in self.queue.drain():
+            self._ahead, self._local = [], False  # what was planned may no longer be what the user wants
             if ins.kind == "replace":
                 talk.retarget(ins.text)
                 self._plan = None
@@ -546,33 +656,52 @@ class Pilot:
         return mode
 
     async def _observe(self, zoom: Rect | None = None) -> Observation:
-        model = self._model()
+        model = self._who = self._who or self._model()
         self.desk.camera = model.camera
         self.ui.state("looking")
         t0 = time.perf_counter()
         shield = self.desk.shield
         obs = await self.do(self.desk.observe, local=model.local, zoom=zoom)
+        if self._team is not None:
+            helper = self._team.helper
+            policy = shield.window_policy(obs.window.exe, obs.window.title, obs.url)
+            self._private = policy != "send"
+            if self._private and model is not helper and (policy == "black" or self._team.quick or obs.window.exe in self._keep):
+                obs = await self._show_helper(zoom)
         for _ in range(2):
-            if obs.policy == "send" or model.local:
+            if obs.policy == "send" or self._who.local:
                 break
             exe, name = obs.window.exe, obs.app
             if obs.policy == "ask":
                 pick = await self.choose(Card(
                     "privacy", f"可以把“{name}”的画面发给“{model.name}”吗？", "AI 要看到聊天窗口才能帮你操作。密码框和卡号会先涂黑。",
-                    options=(("task", "这次可以"), ("always", "以后都可以"), ("no", "不可以")), timeout_s=120))
+                    options=(("task", "这次可以"), ("always", "以后都可以"), *((("local", "只给本地 AI 看"),) if self._team is not None else ()), ("no", "不可以")), timeout_s=120))
             else:
                 pick = await self.choose(Card(
                     "privacy", f"“{name}”按隐私设置不发给云端", "可以只对这个任务放行，或者改用本地模型。",
                     options=(("task", "这次放行"), ("no", "不放行")), button_only=True, timeout_s=120))
+            if pick == "local":
+                self._keep.add(exe)
+                obs = await self._show_helper(zoom)
+                break
             if pick not in ("task", "always"):
                 raise Stopped(f"没有把“{name}”的画面发出去")
+            self._private = False
             shield.allow_for_task(exe)
             if pick == "always":
                 shield.settings.chats[exe] = "allow"
                 self.ui.remember("chats", dict(shield.settings.chats))
             obs = await self.do(self.desk.observe, local=model.local, zoom=zoom)
+        self._hidden = self._hidden or self._private
         self._times["see_ms"] = (time.perf_counter() - t0) * 1000
         return obs
+
+    async def _show_helper(self, zoom: Rect | None) -> Observation:
+        """This window is only for the model on this computer."""
+        assert self._team is not None
+        self._who, self._ahead = self._team.helper, []
+        self.desk.camera = self._who.camera
+        return await self.do(self.desk.observe, local=True, zoom=zoom)
 
     async def _settle(self, step: Step) -> None:
         if self._before is None:
@@ -614,8 +743,10 @@ class Pilot:
 
     # ------------------------------------------------------------------ one request to the model
     async def _turn(self, talk: Dialogue, request: Any, obs: Observation, mode: str, hard: bool) -> TurnEnd:
-        model = self._strong() if hard and self._strong is not None else self._model()
-        parser, end, plan = StepParser(), TurnEnd(), []
+        model = self._who or self._model()
+        if hard and self._strong is not None and (self._team is None or model is not self._team.helper):
+            model = self._strong()
+        parser, end, plan, self._coming = StepParser(), TurnEnd(), [], []
         self._before = None
         self.ui.state("thinking")
         t0, first = time.perf_counter(), 0.0
@@ -633,6 +764,9 @@ class Pilot:
                     elif ev.kind == "cmd" and ev.cmd is not None:
                         if ev.cmd.verb == "plan":
                             plan.append(str(ev.cmd.args["text"]))
+                            self._raw.append(ev.cmd.raw)
+                        elif ev.cmd.verb == "next":
+                            self._coming.append(str(ev.cmd.args["text"]))
                             self._raw.append(ev.cmd.raw)
                         else:
                             end = await self._command(ev.cmd, obs, mode, talk, rings)
@@ -653,10 +787,15 @@ class Pilot:
     def _account(self, model: Any, first: float, model_ms: float, act_ms: float) -> None:
         u = getattr(model, "last_usage", None) or {}
         cached = u.get("cached") or 0
+        if self._team is not None:
+            self._team.note(model, model_ms)
+            if model is self._team.helper:  # costs nothing
+                self.tokens["local"] = self.tokens.get("local", 0) + 1
+                u = {}
         self.tokens["in"] += int(u.get("in") or 0)
         self.tokens["out"] += int(u.get("out") or 0)
         self.tokens["cached"] += int(cached)
-        self.tokens["calls"] += 1
+        self.tokens["calls"] += 0 if self._team is not None and model is self._team.helper else 1
         self._times.update(first_ms=first, model_ms=model_ms, act_ms=act_ms)
         self.ui.metrics({"tokens": dict(self.tokens), "times": {k: round(v) for k, v in self._times.items()}, "model": model.name})
         self._times = {}
@@ -699,7 +838,7 @@ class Pilot:
             if verb == "say":
                 self.ui.say(text)
             elif verb == "note":
-                talk.notes.append(text)
+                (talk.secrets if self._private else talk.notes).append(text)
             return TurnEnd()
         if verb in ("done", "fail", "ask", "escalate"):
             self._raw.append(cmd.raw)
@@ -750,9 +889,9 @@ class Pilot:
             return blocked, None
         decision = self.gate.decide(cmd, where.target, scene)
         if decision.verdict != "deny" and cmd.verb in ("tool", "open_url") and self.skills is not None:
-            special = await self.race(self.skills.rule(cmd, self.gate, local=self._model().local))
+            special = await self.race(self.skills.rule(cmd, self.gate, local=self._stays_here))
             decision = decision if special.allowed else special  # its card says more than "do this step?"
-        if decision.category == "shell" and decision.verdict == "ask" and cmd.verb == "run_shell" and not self._model().local:
+        if decision.category == "shell" and decision.verdict == "ask" and cmd.verb == "run_shell" and not self._stays_here:
             decision = replace(decision, lines=(*decision.lines, f"运行结果会发给 {self._model().name}"))
         if decision.allowed and cmd.verb not in READ_ONLY and self._plan is not None and self.mode(obs) == "plan" and (self._plan.each or not self._plan.covers(cmd, where.target)):
             detail = describe(cmd, where.target, scene)
