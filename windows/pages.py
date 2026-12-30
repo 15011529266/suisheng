@@ -1,0 +1,555 @@
+"""The ordinary windows: settings, history, and what was sent to the model."""
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+import sys
+import time
+import tkinter as tk
+import webbrowser
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future
+from copy import deepcopy
+from pathlib import Path
+from tkinter import filedialog, messagebox
+from typing import Any
+
+from PIL import Image, ImageTk
+
+if __package__:
+    from . import look as lk
+else:
+    import look as lk
+
+from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, Settings, VendorChoice
+from skydive_agent.llm.catalog import VENDORS, ModelSettings
+from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
+
+VERSION = "0.1.0"
+TABS = (("model", "模型"), ("voice", "语音"), ("work", "操作"), ("privacy", "隐私"), ("about", "关于"))
+SHORT = {"qwen": "通义千问", "doubao": "豆包", "deepseek": "DeepSeek", "kimi": "Kimi", "claude": "Claude", "openai": "OpenAI", "ollama": "本地模型", "custom": "其他接口"}
+LIMITS = (("0", "不限"), ("50000", "5 万"), ("100000", "10 万"), ("200000", "20 万"), ("500000", "50 万"))
+NOTICE = Path(__file__).resolve().parent.parent / "NOTICE"
+OLLAMA_PAGE = "https://ollama.com/download/windows"
+
+
+class Page:
+    """Common parts of the three windows."""
+
+    def __init__(self, look: lk.Look, title: str, width: int, height: int, on_close: Callable[[], None]) -> None:
+        self.look, self.root, self._on_close = look, look.root, on_close
+        self.win = look.window(title, width, height)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.bind("<Escape>", lambda e: self.close())
+
+    def show(self) -> None:
+        self.win.deiconify()
+        self.win.lift()
+        self.win.focus_force()
+
+    def close(self) -> None:
+        if self.win.winfo_exists():
+            self.root.focus_set()  # a box that is being edited reports its text first
+            self.win.update_idletasks()
+            self.win.destroy()
+            self._on_close()
+
+    def later(self, work: Future[Any], then: Callable[[Any, BaseException | None], None]) -> None:
+        """Hand over the result of the engine on this thread, unless the window is gone by then."""
+        def look_again() -> None:
+            if not self.win.winfo_exists():
+                return
+            if work.done():
+                exc = work.exception() if not work.cancelled() else RuntimeError("已取消")
+                then(None if exc else work.result(), exc)
+            else:
+                self.root.after(60, look_again)
+
+        look_again()
+
+
+class SettingsPage(Page):
+    """Every change takes effect at once. There is no "save" button to forget."""
+
+    def __init__(self, look: lk.Look, engine: Any, *, tab: str = "model", on_close: Callable[[], None] = lambda: None, on_open: Callable[[str], None] = lambda name: None,
+                 kept_out: Callable[[], bool] = lambda: True, restart: Callable[[bool], None] = lambda admin: None) -> None:
+        super().__init__(look, "随声 设置", 800, 640, on_close)
+        self.engine, self.s, self._open, self._kept_out, self._restart = engine, deepcopy(engine.settings), on_open, kept_out, restart
+        self.tab = tab
+        self._pull: Future[Any] | None = None
+        self.nav = look.frame(self.win, width=look.sp(150))
+        self.nav.pack(side="left", fill="y")
+        self.nav.pack_propagate(False)
+        self.body = look.frame(self.win)
+        self.body.pack(side="left", fill="both", expand=True)
+        self.draw()
+
+    # ------------------------------------------------------------------ building blocks
+    def draw(self, tab: str = "") -> None:
+        look, sp = self.look, self.look.sp
+        same = not tab or tab == self.tab
+        at = self.inner.view.yview()[0] if same and hasattr(self, "inner") and self.inner.winfo_exists() else 0.0  # type: ignore[attr-defined]
+        self.tab = tab or self.tab
+        lk.clear(self.nav)
+        lk.clear(self.body)
+        look.frame(self.nav, height=sp(16)).pack()
+        for key, text in TABS:
+            look.button(self.nav, text, lambda k=key: self.draw(k), "chosen" if key == self.tab else "quiet", width=122, height=34).pack(pady=sp(2))
+        self.inner = look.scroll(self.body, pad=14)
+        look.frame(self.inner, height=sp(6)).pack()
+        getattr(self, f"_{self.tab}")()
+        look.frame(self.inner, height=sp(20)).pack()
+        self.inner.adopt()  # type: ignore[attr-defined]
+        if at:
+            self.win.update_idletasks()
+            self.inner.view.yview_moveto(at)  # type: ignore[attr-defined]
+
+    def section(self, title: str) -> tk.Frame:
+        self.look.label(self.inner, title, 13, "soft", bold=True).pack(anchor="w", padx=self.look.sp(4), pady=(self.look.sp(16), self.look.sp(7)))
+        return self.look.panel(self.inner)
+
+    def row(self, panel: tk.Frame, title: str, more: str = "", *, below: bool = False, room: int = 262) -> tk.Frame:
+        """A line of the panel. Returns the place for its control, on the right or below the text. `room`: how wide the explanation may be."""
+        look, sp = self.look, self.look.sp
+        if panel.winfo_children():
+            look.rule(panel)
+        row = look.frame(panel)
+        row.pack(fill="x", pady=sp(9))
+        place = look.frame(row)
+        if not below:
+            place.pack(side="right", padx=(sp(12), 0))
+        text = look.frame(row)
+        text.pack(side="top" if below else "left", fill="x", anchor="w")
+        look.label(text, title, 14).pack(anchor="w")
+        if more:
+            look.label(text, more, 12, "faint", width=sp(560 if below else room)).pack(anchor="w", pady=(sp(2), 0))
+        if below:
+            place.pack(side="top", fill="x", pady=(sp(8), 0))
+        return place
+
+    def put(self, **changes: Any) -> None:
+        for name, value in changes.items():
+            setattr(self.s, name, value)
+        self.send()
+
+    def send(self) -> None:
+        self.engine.call(self.engine.apply, deepcopy(self.s))
+
+    def refresh(self, new: Settings) -> None:
+        """The engine changed something, e.g. the mode by voice."""
+        if new != self.s:
+            self.s = deepcopy(new)
+            self.draw()
+
+    # ------------------------------------------------------------------ model
+    def _model(self) -> None:
+        look, sp, s = self.look, self.look.sp, self.s
+        if not s.vendor:
+            look.label(self.inner, "先选一个能看屏幕的模型", 17, bold=True).pack(anchor="w", padx=sp(4), pady=(sp(12), sp(4)))
+            look.label(self.inner, "听写、音量、打开软件这类操作不需要模型，现在就能用。需要 AI 看屏幕判断的事，要先选一个模型。", 13, "soft", width=sp(580)).pack(anchor="w", padx=sp(4))
+        look.frame(self.inner, height=sp(14)).pack()
+        grid = look.frame(look.panel(self.inner))
+        grid.pack(anchor="w", pady=sp(5))
+        for i, v in enumerate(VENDORS):
+            look.button(grid, SHORT.get(v, VENDORS[v].short), lambda v=v: self._vendor(v), "chosen" if v == s.vendor else "plain", width=139, height=38).grid(row=i // 4, column=i % 4, padx=(0, sp(8)), pady=sp(4))
+        if s.vendor:
+            (self._ollama if s.vendor == "ollama" else self._online)()
+        panel = self.section("用量")
+        look.dropdown(self.row(panel, "单个任务最多用多少 token", "到了就停下来问你要不要继续"), LIMITS, str(s.token_limit), lambda v: self.put(token_limit=int(v)), width=150).pack()
+
+    def _vendor(self, vendor: str) -> None:
+        self.s.vendor = vendor
+        self.s.choice(vendor)
+        self.send()
+        self.draw()
+
+    def _online(self) -> None:
+        look, sp, s = self.look, self.look.sp, self.s
+        v, c = VENDORS[s.vendor], s.choice()
+        panel = self.section(v.title)
+
+        def change(**kw: Any) -> None:
+            for k, value in kw.items():
+                setattr(c, k, value)
+            self.send()
+
+        if v.id == "custom":
+            look.entry(self.row(panel, "接口地址", "支持 OpenAI 兼容格式"), c.base_url, lambda t: change(base_url=t), width=300, hint="https://…/v1").pack()
+        place = self.row(panel, "API key", "用 Windows 自带的加密保存在这台电脑上" if v.id != "custom" else "没有就留空")
+        self._key = look.entry(place, c.key, lambda t: change(key=t), width=300, secret=True, hint="粘贴到这里")
+        self._key.pack()
+        if v.key_page:
+            look.button(place, "去拿 key", lambda: webbrowser.open(v.key_page), "link", size=12, height=24).pack(anchor="e")
+        if len(v.sites) > 1:
+            here = c.base_url or v.base_url
+            look.dropdown(self.row(panel, "站点", "key 是在哪个站点申请的，就选哪个"), [(url, name) for name, url in v.sites], here, lambda t: change(base_url=t), width=300).pack()
+        if v.models:
+            names = list(dict.fromkeys((v.fast, *([v.strong] if v.strong else ()), *v.models)))
+            fast, strong = c.model or v.fast, c.strong or v.strong
+            look.dropdown(self.row(panel, "平时用"), [(m, m) for m in dict.fromkeys((*names, fast))], fast, lambda t: change(model=t, strong=c.strong or v.strong), width=300).pack()
+            if len(names) > 1:
+                look.dropdown(self.row(panel, "卡住时换用", "更聪明，也更贵、更慢"), [(m, m) for m in dict.fromkeys((*names, strong))], strong, lambda t: change(strong=t), width=300).pack()
+        else:
+            look.entry(self.row(panel, "模型名", "要能看图"), c.model, lambda t: change(model=t), width=300, hint="例如 qwen3-vl-8b").pack()
+        if v.id == "custom":
+            look.switch(self.row(panel, "完全在本机运行", "只有画面不会离开这台电脑时才打开。打开后不再涂黑隐私内容", room=480), c.on_this_pc, lambda on: change(on_this_pc=on)).pack()
+        if v.note:
+            look.label(panel, v.note, 12, "soft", width=sp(560)).pack(anchor="w", pady=(sp(4), sp(8)))
+        self._test(panel)
+
+    def _test(self, panel: tk.Frame) -> None:
+        """Ask the model to find two things in a picture, and show how it did."""
+        look, sp = self.look, self.look.sp
+        look.rule(panel)
+        row = look.frame(panel)
+        row.pack(fill="x", pady=sp(10))
+        result = look.frame(row)
+
+        def run() -> None:
+            self.win.focus_set()  # the key box hands over its text
+            self.win.update()
+            chosen = self.s.model()
+            lk.clear(result)
+            if chosen is None or chosen.ready():
+                look.label(result, chosen.ready() if chosen else "先选一个模型", 13, "amber").pack(anchor="w")
+                return
+            btn.set_text("正在测试…")
+            btn.enable(False)
+            self.later(self.engine.call(self.engine.check_model, chosen), done)
+
+        def done(report: Any, exc: BaseException | None) -> None:
+            if not btn.winfo_exists():
+                return
+            btn.set_text("测试连接")
+            btn.enable()
+            for line in report.lines if report else [f"✗ {exc}"]:
+                look.label(result, line, 13, "green" if line.startswith("✓") else "red" if line.startswith("✗") else "soft", width=sp(400)).pack(anchor="w", pady=sp(1))
+            if report and self.s.vendor and (report.coords or report.base_url):
+                c = self.s.choice()
+                if report.coords:
+                    c.coords[c.model or VENDORS[self.s.vendor].fast] = report.coords
+                c.base_url = report.base_url or c.base_url
+                self.send()
+
+        btn = look.button(row, "测试连接", run, "primary")
+        btn.pack(side="left", anchor="n")
+        result.pack(side="left", padx=(sp(16), 0), fill="x", expand=True)
+        look.label(result, "会发一张测试图，看它能不能看图、选编号、指位置，以及要多久", 12, "faint", width=sp(400)).pack(anchor="w", pady=sp(6))
+
+    def _ollama(self) -> None:
+        look, sp, c = self.look, self.look.sp, self.s.choice()
+        panel = self.section("在这台电脑上运行，免费，画面不离开电脑")
+        vram = video_memory_gb()
+        best = recommend(vram)
+        state = self.row(panel, "Ollama", "运行本地模型的免费软件，要先装好")
+        status = look.label(state, "正在检查…", 13, "soft")
+        status.pack(side="left")
+        place = self.row(panel, "模型", (f"显卡有 {vram:.0f} GB 显存，推荐 {best.split(':')[1].split('-')[0].upper()}" if vram >= 3 else "没有找到够用的独立显卡，看屏幕会很慢") + "。数字越大越准，也越慢")
+        names = [(name, f"{name.split(':')[1].split('-')[0].upper()}（下载 {size:.1f} GB）") for name, size, _ in CHOICES]
+        current = c.model or best
+        if current not in dict(names):
+            names.append((current, current))
+        chooser = look.dropdown(place, names, current, lambda t: (self._set_local(t), check()), width=250)
+        chooser.pack()
+        bottom = look.frame(panel)
+        note = look.label(bottom, "", 12, "soft")
+        get = look.button(bottom, "下载模型", lambda: start(), "primary")
+        bottom.pack(fill="x", pady=(0, sp(10)))
+
+        def check() -> None:
+            self.later(self.engine.call(self.engine.local_models), found)
+
+        def found(res: Any, exc: BaseException | None) -> None:
+            if not status.winfo_exists():
+                return
+            get.pack_forget()
+            note.pack_forget()
+            lk.clear(state)
+            if exc is not None:
+                look.label(state, "没有运行", 13, "amber").pack(side="left", padx=(0, sp(10)))
+                look.button(state, "去下载", lambda: webbrowser.open(OLLAMA_PAGE), "link").pack(side="left")
+                look.button(state, "再查一次", check, "link").pack(side="left")
+                return
+            version, have = res
+            look.label(state, f"已运行，版本 {version}", 13, "green").pack(side="left")
+            if chooser.value in have:
+                note.configure(text="这个模型已经下载好了", fg=look.c["green"])
+                note.pack(side="left")
+                if not c.model:
+                    self._set_local(chooser.value)
+            else:
+                get.pack(side="left", padx=(0, sp(12)))
+                note.configure(text="还没有下载", fg=look.c["soft"])
+                note.pack(side="left")
+
+        def start() -> None:
+            get.enable(False)
+            name = chooser.value
+            progress = {"text": "准备下载", "part": 0.0}
+            job = self._pull = self.engine.call(self.engine.pull_model, name, lambda text, part: progress.update(text=text, part=part))
+
+            def follow() -> None:
+                if note.winfo_exists() and not job.done():
+                    note.configure(text=f"{progress['text']} {progress['part'] * 100:.0f}%", fg=look.c["soft"])
+                    self.root.after(250, follow)
+
+            def done(_res: Any, exc: BaseException | None) -> None:
+                if note.winfo_exists():
+                    get.enable()
+                    if exc is None:
+                        self._set_local(name)
+                        check()
+                    else:
+                        note.configure(text=str(exc), fg=look.c["red"])
+
+            follow()
+            self.later(job, done)
+
+        self._test(panel)
+        check()
+
+    def _set_local(self, name: str) -> None:
+        self.s.choice("ollama").model = name
+        self.send()
+
+    # ------------------------------------------------------------------ voice
+    def _voice(self) -> None:
+        look, s = self.look, self.s
+        panel = self.section("听")
+        look.dropdown(self.row(panel, "热键", "短按开关麦克风，按住说话、松开就发"), list(HOTKEYS.items()), s.hotkey, lambda v: self.put(hotkey=v)).pack()
+        look.segmented(self.row(panel, "麦克风什么时候关", "“说完自动关”：没人说话 8 秒后关掉"), list(LISTEN.items()), s.listen, lambda v: (self.put(listen=v), self.draw())).pack()
+        devices = [("", "跟随 Windows 设置"), *((d, d) for d in self.engine.microphones())]
+        if s.microphone and s.microphone not in dict(devices):
+            devices.append((s.microphone, f"{s.microphone}（没有插上）"))
+        look.dropdown(self.row(panel, "用哪个麦克风"), devices, s.microphone, lambda v: self.put(microphone=v), width=280).pack()
+        lk.TextBox(look, self.row(panel, "常用词", "人名、公司名、软件名，每行一个。读音一样时优先写成这些", below=True), s.words, lambda v: self.put(words=v), width=580, rows=3, hint="例如：张珊").pack(anchor="w")
+        look.label(panel, "语音识别在这台电脑上完成，录音不会上传，也不会保存。", 12, "faint").pack(anchor="w", pady=(0, look.sp(8)))
+        panel = self.section("读")
+        look.switch(self.row(panel, "把回答读出来", "只在你用语音下指令时读", room=480), s.speak, lambda on: self.put(speak=on)).pack()
+        voices = [("", "自动"), *((v, v) for v in self.engine.speaker.voices)]
+        look.dropdown(self.row(panel, "声音"), voices if s.voice in dict(voices) else [*voices, (s.voice, s.voice)], s.voice, lambda v: self.put(voice=v), width=280).pack()
+        speeds = [("0.8", "慢一点"), ("1.0", "正常"), ("1.25", "快一点"), ("1.5", "很快")]
+        look.segmented(self.row(panel, "语速"), speeds, str(s.speed), lambda v: (self.put(speed=float(v)), self.draw())).pack()
+
+    # ------------------------------------------------------------------ operating
+    def _work(self) -> None:
+        look, s = self.look, self.s
+        panel = self.section("怎么操作")
+        look.segmented(self.row(panel, "模式", "也可以在悬浮条上切换，或直接说“切到引导模式”"), list(MODES.items()), s.mode, lambda v: (self.put(mode=v), self.draw())).pack()
+        look.segmented(self.row(panel, "先问再做", "智能：发送、付款、删除、提交这类先问你。付款、删除和系统命令在哪一档都会问"), list(LEVELS.items()), s.confirm, lambda v: (self.put(confirm=v), self.draw())).pack()
+        panel = self.section("按软件和网站区分")
+        for name, title, more, hint in (
+            ("plan_apps", "先看计划", "微信、QQ、钉钉、飞书已经包括在内", "写软件名或窗口标题里的字，每行一个"),
+            ("intranet", "只画圈引导", "网银和支付网站已经包括在内。公司内网请填网址或软件名", "例如：oa.example.com"),
+            ("trusted", "放宽", "这里的软件和网站不再自动变严", "例如：测试系统")):
+            lk.TextBox(look, self.row(panel, title, more, below=True), getattr(s, name), lambda v, n=name: self.put(**{n: v}), width=580, rows=2, hint=hint).pack(anchor="w")
+        panel = self.section("文件和搜索")
+        look.dropdown(self.row(panel, "搜索引擎"), [(n, n) for n in self.engine.search_engines()], s.search, lambda v: self.put(search=v)).pack()
+        place = self.row(panel, "可以整理哪些文件夹", "只在这些文件夹里移动、改名、复制。删除只进回收站", below=True)
+        for f in s.folders:
+            line = look.frame(place)
+            line.pack(fill="x")
+            look.label(line, look.fit(f, look.sp(480)), 13, "soft").pack(side="left")
+            look.button(line, "移除", lambda f=f: (self.put(folders=[x for x in s.folders if x != f]), self.draw()), "link", size=12, height=26).pack(side="right")
+        look.button(place, "添加文件夹", self._add_folder, "plain", size=12, height=28).pack(anchor="w", pady=(look.sp(6), 0))
+        if self.engine.is_admin() is False:
+            panel = self.section("管理员窗口")
+            look.button(self.row(panel, "操作用管理员身份运行的软件", "Windows 不让普通软件操作它们。需要时再重启，平时不用"), "用管理员身份重启", lambda: self._restart(True)).pack()
+
+    def _add_folder(self) -> None:
+        if folder := filedialog.askdirectory(parent=self.win, title="选一个文件夹"):
+            folder = os.path.normpath(folder)
+            if os.path.dirname(folder) == folder:
+                messagebox.showinfo("随声", "整个磁盘太大了，请选里面的一个文件夹。", parent=self.win)
+            elif folder not in self.s.folders:
+                self.put(folders=[*self.s.folders, folder])
+                self.draw()
+
+    # ------------------------------------------------------------------ privacy
+    def _privacy(self) -> None:
+        look, sp, s = self.look, self.look.sp, self.s
+        look.label(self.inner, "下面这些只影响发给云端模型的内容。用本地模型时，画面不会离开这台电脑。", 13, "soft", width=sp(580)).pack(anchor="w", padx=sp(4), pady=(sp(12), 0))
+        panel = self.section("发出去之前先涂黑")
+        look.switch(self.row(panel, "密码框", "有的软件不标记密码框，认不出来，可以把它加进下面的黑名单", room=480), s.mask_passwords, lambda on: self.put(mask_passwords=on)).pack()
+        look.switch(self.row(panel, "银行卡号和身份证号", "本机认出数字后涂黑。靠识别，不保证百分之百", room=480), s.mask_numbers, lambda on: self.put(mask_numbers=on)).pack()
+        look.switch(self.row(panel, "旁边的其他窗口", room=480), s.mask_other_windows, lambda on: self.put(mask_other_windows=on)).pack()
+        lk.TextBox(look, self.row(panel, "整个窗口都不发", "密码管理器、网银和支付网站已经包括在内。可以加窗口标题、软件名或网址", below=True), s.blocked, lambda v: self.put(blocked=v), width=580, rows=3, hint="例如：张珊（某个聊天窗口的标题）").pack(anchor="w")
+        panel = self.section("聊天软件")
+        if s.chats:
+            for exe, what in s.chats.items():
+                place = self.row(panel, exe.removesuffix(".exe"), "可以发给云端" if what == "allow" else "永远不发")
+                look.button(place, "下次再问我", lambda e=exe: (self.put(chats={k: v for k, v in s.chats.items() if k != e}), self.draw()), "link", size=12).pack()
+        else:
+            look.label(panel, "第一次要把聊天窗口发给云端时，会先问你。", 13, "soft").pack(anchor="w", pady=sp(8))
+        panel = self.section("检查")
+        look.button(self.row(panel, "看看发了什么", "最近发出去的图片和文字，关掉软件就清空", room=440), "打开", lambda: self._open("sent")).pack()
+        look.switch(self.row(panel, "录屏和共享屏幕时显示标注", "默认别人看不到圈和箭头。打开后 AI 的截图里也会有", room=480), s.show_marks_in_recordings, lambda on: self.put(show_marks_in_recordings=on)).pack()
+
+    # ------------------------------------------------------------------ about
+    def _about(self) -> None:
+        look, sp, s = self.look, self.look.sp, self.s
+        head = look.frame(self.inner)
+        head.pack(fill="x", pady=(sp(18), 0), padx=sp(4))
+        logo = tk.Label(head, bg=head["bg"], bd=0)
+        look.show(logo, look.photo(("logo", sp(48), head["bg"]), lambda: lk.ui_theme.load_brand_logo(sp(48), bg_hex=head["bg"])))
+        logo.pack(side="left", padx=(0, sp(14)))
+        words = look.frame(head)
+        words.pack(side="left")
+        look.label(words, "随声", 19, bold=True).pack(anchor="w")
+        look.label(words, f"版本 {VERSION}，基于开源项目 MiniSkydive（Apache-2.0）", 12, "faint").pack(anchor="w")
+        panel = self.section("外观")
+        look.segmented(self.row(panel, "颜色"), [("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色")], s.theme, lambda v: self.put(theme=v)).pack()
+        panel = self.section("这台电脑")
+        good = self._kept_out()
+        look.label(self.row(panel, "AI 的截图里看不到随声自己", "" if good else "这个版本的 Windows 太旧，做不到。标注可能会出现在截图里"), "正常" if good else "不支持", 13, "green" if good else "amber").pack()
+        folder = str(self.engine.store.folder)
+        look.button(self.row(panel, "设置和日志", "日志里没有 key，卡号和邮箱已经打码。有问题时可以发出来排查", room=440), "打开文件夹", lambda: _reveal(folder)).pack()
+        if NOTICE.is_file():
+            look.button(self.row(panel, "开源许可", "随声用到的开源项目"), "查看", lambda: _reveal(str(NOTICE))).pack()
+        look.button(self.row(panel, "清空历史", "任务历史和“看看发了什么”"), "清空", lambda: self.engine.call(self.engine.clear_history), "danger").pack()
+
+
+class HistoryPage(Page):
+    def __init__(self, look: lk.Look, engine: Any, *, on_close: Callable[[], None] = lambda: None, again: Callable[[str], None] = lambda title: None) -> None:
+        super().__init__(look, "随声 历史记录", 620, 600, on_close)
+        self.engine, self._again = engine, again
+        self._opened: set[float] = set()
+        self._seen: Any = None
+        self.draw()
+
+    def draw(self) -> None:
+        look, sp = self.look, self.look.sp
+        entries = list(self.engine.history)
+        self._seen = self._mark(entries)
+        lk.clear(self.win)
+        if not entries:
+            look.label(self.win, "还没有做过任务", 15, "faint").place(relx=0.5, rely=0.45, anchor="center")
+            return
+        inner = look.scroll(self.win, pad=16)
+        look.frame(inner, height=sp(12)).pack()
+        for e in entries:
+            self._entry(inner, e)
+        inner.adopt()  # type: ignore[attr-defined]
+
+    @staticmethod
+    def _mark(entries: Sequence[Any]) -> Any:
+        return [(e.ts, e.state, len(e.steps)) for e in entries]
+
+    def tick(self) -> None:
+        if self.win.winfo_exists() and self._mark(self.engine.history) != self._seen:
+            self.draw()
+
+    def _entry(self, inner: tk.Frame, e: Any) -> None:
+        look, sp = self.look, self.look.sp
+        panel = look.panel(inner)
+        word, color = {"running": ("进行中", "accent"), "done": ("完成", "green"), "stopped": ("停下了", "amber")}.get(e.state, ("没做成", "red"))
+        head = look.frame(panel)
+        head.pack(fill="x", pady=(sp(5), sp(2)))
+        look.label(head, word, 12, color, bold=True).pack(side="right", padx=(sp(10), 0))
+        look.label(head, _when(e.ts), 12, "faint").pack(side="right", padx=(sp(10), 0))
+        look.label(head, e.title, 14, bold=True, width=sp(400), lines=3).pack(side="left")
+        if e.note:
+            look.label(panel, e.note, 13, "soft", width=sp(550), lines=6).pack(anchor="w", pady=(sp(2), 0))
+        foot = look.frame(panel)
+        foot.pack(fill="x", pady=(sp(4), sp(2)))
+        look.label(foot, cost(e), 12, "faint").pack(side="left")
+        if e.state != "running":
+            look.button(foot, "再做一次", lambda: self._again(e.title), "link", size=12, height=24).pack(side="right")
+        if e.steps:
+            look.button(foot, "收起" if e.ts in self._opened else f"看 {len(e.steps)} 步", lambda: self._toggle(e.ts), "link", size=12, height=24).pack(side="right")
+        if e.ts in self._opened:
+            for i, (text, status) in enumerate(e.steps, 1):
+                look.label(panel, f"{i}. {text}" + ("" if status == "ok" else "（没成功）"), 12, "soft" if status == "ok" else "amber", width=sp(540)).pack(anchor="w")
+            look.frame(panel, height=sp(6)).pack()
+        look.frame(inner, height=sp(8)).pack()
+
+    def _toggle(self, ts: float) -> None:
+        self._opened ^= {ts}
+        self.draw()
+
+
+def cost(e: Any) -> str:
+    """Where the time went, and what it used."""
+    parts = []
+    for text, keys in (("看屏幕", ("see_ms", "settle_ms")), ("等模型", ("first_ms", "model_ms")), ("动手", ("act_ms",))):
+        if e.ms and (ms := sum(e.ms.get(k, 0) for k in keys)) >= 50:
+            parts.append(f"{text} {ms / 1000:.1f} 秒")
+    used = e.tokens.get("in", 0) + e.tokens.get("out", 0) if e.tokens else 0
+    if used:
+        hit = e.tokens.get("cached", 0)
+        parts.append(f"{used:,} token" + (f"（{hit * 100 // max(1, e.tokens['in'])}% 走缓存）" if hit else ""))
+    return "　".join(parts) or "没有用到 AI"
+
+
+class SentPage(Page):
+    """Exactly what left the computer: every picture and every word, after blacking out."""
+
+    def __init__(self, look: lk.Look, engine: Any, *, on_close: Callable[[], None] = lambda: None) -> None:
+        super().__init__(look, "随声 看看发了什么", 900, 640, on_close)
+        self.engine = engine
+        self.items = list(reversed(engine.sent()))
+        self.at = 0
+        self.side = look.frame(self.win, width=look.sp(210))
+        self.main = look.frame(self.win)
+        if not self.items:
+            text = look.frame(self.win)
+            text.place(relx=0.5, rely=0.45, anchor="center")
+            look.label(text, "这次打开随声以后，还没有往云端发过东西", 15, "faint").pack()
+            return
+        self.side.pack(side="left", fill="y")
+        self.side.pack_propagate(False)
+        self.main.pack(side="left", fill="both", expand=True)
+        self.draw()
+
+    def draw(self) -> None:
+        look, sp = self.look, self.look.sp
+        lk.clear(self.side)
+        lk.clear(self.main)
+        bar = look.scroll(self.side, pad=8)
+        look.frame(bar, height=sp(10)).pack()
+        for i, s in enumerate(self.items):
+            look.button(bar, f"{time.strftime('%H:%M:%S', time.localtime(s.ts))}  {len(s.images)} 图", lambda i=i: self._go(i), "chosen" if i == self.at else "quiet", width=180, height=32).pack(pady=sp(1))
+        bar.adopt()  # type: ignore[attr-defined]
+        s = self.items[self.at]
+        inner = look.scroll(self.main, pad=14)
+        kb = sum(len(j) for j in s.images) / 1024
+        look.label(inner, f"发给 {s.provider}，{len(s.images)} 张图（{kb:.0f} KB），{len(s.text)} 个字", 13, "soft").pack(anchor="w", pady=(sp(14), sp(8)))
+        for jpeg in s.images:
+            img = Image.open(io.BytesIO(jpeg))
+            img.thumbnail((sp(630), sp(460)), Image.Resampling.LANCZOS)
+            lab = tk.Label(inner, bg=inner["bg"], bd=0)
+            look.show(lab, ImageTk.PhotoImage(img, master=self.root))
+            lab.pack(anchor="w", pady=(0, sp(8)))
+        panel = look.panel(inner)
+        look.label(panel, s.text, 12, "soft", width=sp(590)).pack(anchor="w", pady=sp(8))
+        inner.adopt()  # type: ignore[attr-defined]
+
+    def _go(self, i: int) -> None:
+        self.at = i
+        self.draw()
+
+
+def _when(ts: float) -> str:
+    s = time.time() - ts
+    if s < 60:
+        return "刚刚"
+    if s < 3600:
+        return f"{int(s // 60)} 分钟前"
+    t = time.localtime(ts)
+    return time.strftime("%H:%M" if t[:3] == time.localtime()[:3] else "%m-%d %H:%M", t)
+
+
+def _reveal(path: str) -> None:
+    """A folder in the file manager, or a text file in the editor."""
+    if os.path.isfile(path):
+        subprocess.Popen(["notepad.exe" if sys.platform == "win32" else "xdg-open", path])  # noqa: S603, S607
+        return
+    os.makedirs(path, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
+    else:
+        subprocess.Popen(["xdg-open", path])  # noqa: S603, S607
+
+
+__all__ = ["HistoryPage", "ModelSettings", "SentPage", "SettingsPage", "VendorChoice", "cost"]

@@ -56,6 +56,7 @@ class Window:
     pid: int = 0
     owner: int = 0
     minimized: bool = False
+    topmost: bool = False
     focus: Control | None = None
     enter: str = "newline"  # newline | send | click-default
     sent: list[str] = field(default_factory=list)
@@ -171,7 +172,7 @@ class FakeDesktop:
         return False
 
     def root_at(self, x: int, y: int) -> int:
-        return next((w.hwnd for w in self.stack if not w.minimized and inside(w.rect, x, y)), 0)
+        return next((w.hwnd for w in sorted(self.stack, key=lambda w: not w.topmost) if not w.minimized and inside(w.rect, x, y)), 0)
 
     def root_owner(self, hwnd: int) -> int:
         w = self.win(hwnd)

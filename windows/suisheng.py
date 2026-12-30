@@ -1,0 +1,380 @@
+"""SuiSheng: the program itself. Windows and drawings live on this thread, everything else in the engine."""
+from __future__ import annotations
+
+import ctypes
+import os
+import queue
+import sys
+import time
+import tkinter as tk
+import traceback
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+for folder in (HERE, HERE.parent / "src"):
+    if folder.is_dir() and str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+
+import look as lk  # noqa: E402
+from bar import Bar  # noqa: E402
+from canvas import Canvas  # noqa: E402
+from cards import Cards  # noqa: E402
+
+from skydive_agent.app import log  # noqa: E402
+from skydive_agent.app.engine import Engine  # noqa: E402
+from skydive_agent.app.settings import HOTKEYS, Settings, Store  # noqa: E402
+
+BUSY = ("working", "looking", "thinking", "acting", "waiting", "asking", "your_turn", "paused", "taken", "dictating")
+ASIDE_S = 1.2
+
+
+class OneCopy:
+    """The program runs once. Starting it again shows the bar of the copy that is running."""
+
+    def __init__(self, name: str = "SuiSheng") -> None:
+        self.first, self._event = True, None
+        if sys.platform != "win32":
+            return
+        self._k = k = ctypes.WinDLL("kernel32", use_last_error=True)
+        for fn in ("CreateMutexW", "CreateEventW"):
+            getattr(k, fn).restype = ctypes.c_void_p
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        k.SetEvent.argtypes = k.CloseHandle.argtypes = [ctypes.c_void_p]
+        self._name = name
+        self._event = k.CreateEventW(None, False, False, f"Local\\{name}.Show")
+        self._take()
+
+    def _take(self) -> None:
+        self._mutex = self._k.CreateMutexW(None, False, f"Local\\{self._name}.Running")
+        self.first = ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+        if not self.first:
+            self._k.CloseHandle(self._mutex)
+
+    def wait(self, seconds: float) -> bool:
+        """For a restart: the old copy needs a moment to close."""
+        end = time.monotonic() + seconds
+        while not self.first and time.monotonic() < end:
+            time.sleep(0.1)
+            self._take()
+        return self.first
+
+    def call(self) -> None:
+        if self._event:
+            self._k.SetEvent(self._event)
+
+    def called(self) -> bool:
+        return bool(self._event) and self._k.WaitForSingleObject(self._event, 0) == 0
+
+
+class App:
+    def __init__(self, root: tk.Tk, *, engine: Any = None, once: OneCopy | None = None, scale: float = 0.0) -> None:
+        self.root, self.once, self._scale = root, once, scale
+        self.events: queue.SimpleQueue[tuple[Any, ...]] = queue.SimpleQueue()
+        self.new_user = False
+        if engine is None:
+            store = Store()
+            self.new_user = not store.path.exists()
+            engine = Engine(lambda *e: self.events.put(e), store=store)
+        self.engine = engine
+        self.busy = self.ready = self._closing = False
+        self._typing = False
+        self._aside = 0.0
+        self._slow = self._drawn = 0.0
+        self._tops: tuple[Any, ...] = ()
+        self.pages: dict[str, Any] = {}
+        root.report_callback_exception = self._trouble  # type: ignore[assignment]
+        self._build(engine.settings)
+        self.bar.set_state("waiting", "正在准备…")
+        self.bar.show()
+
+    def _build(self, s: Settings) -> None:
+        self.theme = s.theme
+        self.look = lk.Look(self.root, s.theme, self._scale)
+        self.cards = Cards(self.look, lambda: self.bar.rect(), on_answer=lambda cid, option: self.engine.call(self.engine.answer, cid, option))
+        self.canvas = Canvas(self.look, hidden=not s.show_marks_in_recordings, on_show=self._on_top)
+        self.bar = Bar(self.look, self.does, mode=s.mode, hotkey=HOTKEYS[s.hotkey], pos=s.bar_pos)
+
+    def start(self) -> None:
+        self.engine.start()
+        self.pump()
+
+    def run(self) -> None:
+        self.start()
+        self.root.mainloop()
+
+    # ------------------------------------------------------------------ the clock
+    def pump(self) -> None:
+        """Take over what the engine reports, then let things move. Quick while something is going on."""
+        if self._closing:
+            return
+        for _ in range(200):
+            try:
+                name, *args = self.events.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                getattr(self, f"on_{name}")(*args)
+            except Exception:  # noqa: BLE001 - one bad drawing must not stop the program
+                self._trouble(*sys.exc_info())
+        self._tick()
+        lively = self.busy or self.bar.moving or self.canvas.active or self._aside
+        self.root.after(15 if lively else 50, self.pump)
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        tops = tuple(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
+        if tops != self._tops:
+            self._tops = tops
+            self.engine.windows = frozenset(h for w in tops if (h := lk.handle(w)))
+        if now - self._drawn >= 0.03:
+            self._drawn = now
+            if self.bar.moving:
+                self.bar.tick(self.engine.level)
+            if self.canvas.active:
+                self.canvas.tick(self.root.winfo_pointerxy(), now)
+                if not self.canvas.active:
+                    self.bar.go_home()
+        if self._aside and now >= self._aside:
+            self._step_back()
+        if self._typing != (typing := self.bar.typing):
+            self._typing = typing
+            self.engine.call(self.engine.composing, typing)
+        if now - self._slow >= 0.2:
+            self._slow = now
+            if self.cards.active:
+                self.cards.tick(now)
+            if (page := self.pages.get("history")) is not None:
+                page.tick()
+            if self.once is not None and self.once.called():
+                self.bar.show()
+
+    def _trouble(self, kind: Any, exc: Any, trace: Any) -> None:
+        print("[SuiSheng] " + "".join(traceback.format_exception(kind, exc, trace))[-1500:], flush=True)
+
+    # ------------------------------------------------------------------ from the engine
+    def on_ready(self) -> None:
+        self.ready = True
+        self.bar.set_state("idle")
+        if self.new_user:
+            self.open("settings")
+
+    def on_state(self, name: str, detail: str = "") -> None:
+        self.busy = name in BUSY
+        self.bar.set_state(name, detail)
+        if name != "asking":
+            self.cards.answered()
+        if name in ("your_turn", "taken", "asking", "paused") and self.bar.hidden:
+            self.bar.show()
+
+    def on_step(self, text: str, status: str, rect: Any = None) -> None:
+        if self._aside:
+            self._step_back()
+        if status == "ok":
+            if rect:
+                self.canvas.flash(rect)
+        else:
+            self.bar.flash(f"{text}，没有成功", "amber", 1.4)
+
+    def on_say(self, text: str) -> None:
+        self.cards.answer(text)
+
+    def on_ask(self, question: str) -> None:
+        self.cards.answer(question, asking=True)
+
+    def on_task(self, title: str, state: str, note: str = "") -> None:
+        if state == "running":
+            self.canvas.clear()
+            self.bar.go_home()
+            return
+        self.canvas.let_go()
+        if state == "done":
+            self.bar.flash(note if note and len(note) <= 30 else "完成", "green")
+        elif note:
+            self.cards.notice(note, "warn" if state == "failed" else "info")
+
+    def on_heard(self, text: str, final: bool) -> None:
+        self.bar.hear(text, final)
+
+    def on_added(self, text: str, kind: str) -> None:
+        self.bar.flash(f"{'排在后面' if kind == 'later' else '收到'}：{text}", "accent", 1.8)
+
+    def on_mic(self, state: str) -> None:
+        if state != "off" and self.bar.hidden:
+            self.bar.show()
+        self.bar.set_mic(state)
+
+    def on_card(self, cid: int, card: Any) -> None:
+        self.cards.ask(cid, card)
+        if self.bar.hidden:
+            self.bar.show()
+
+    def on_card_gone(self, cid: int) -> None:
+        self.cards.gone(cid)
+
+    def on_annotate(self, shape: str, rect: Any, text: str = "", number: int = 0, hwnd: int = 0) -> None:
+        if shape == "clear" or rect is None:
+            self.canvas.clear()
+            self.bar.go_home()
+            return
+        self.bar.avoid(rect)
+        self.canvas.add(shape, rect, text, number, hwnd)
+        if not self.busy:
+            self.canvas.let_go()
+
+    def on_numbers(self, items: Any, hwnd: int = 0) -> None:
+        self.canvas.numbers(items, hwnd)
+
+    def on_metrics(self, data: dict[str, Any]) -> None:
+        pass  # the history shows them
+
+    def on_notice(self, text: str, kind: str = "info") -> None:
+        self.cards.notice(text, kind)
+
+    def on_setup(self, text: str) -> None:
+        self.open("settings", "model")
+        self.cards.notice(text, "warn")
+
+    def on_settings(self, s: Settings) -> None:
+        if s.theme != self.theme:
+            self._dress_again(s)
+        self.bar.set_mode(s.mode)
+        self.bar.hotkey = HOTKEYS[s.hotkey]
+        self.bar.set_state(self.bar.state, self.bar.detail)
+        self.canvas.set_hidden(not s.show_marks_in_recordings)
+        if (page := self.pages.get("settings")) is not None:
+            page.refresh(s)
+
+    def on_open(self, name: str) -> None:
+        self.open(name)
+
+    def on_speaking(self, on: bool) -> None:
+        pass
+
+    def on_step_aside(self) -> None:
+        """The place to click lies under our own window."""
+        self._aside = time.monotonic() + ASIDE_S
+        self.bar.step_aside(True)
+        self.cards.step_aside(True)
+        self.root.update_idletasks()
+
+    def _step_back(self) -> None:
+        self._aside = 0.0
+        self.bar.step_aside(False)
+        self.cards.step_aside(False)
+
+    def _on_top(self) -> None:
+        if hasattr(self, "bar"):
+            self.bar.win.lift()
+            self.cards.lift()
+
+    # ------------------------------------------------------------------ from the bar
+    def does(self, what: str, *args: Any) -> None:
+        e = self.engine
+        if what == "placed":
+            self.cards.arrange()
+        elif what == "say":
+            e.call(e.submit, args[0], "text")
+        elif what == "mic":
+            e.call(e.toggle_mic)
+        elif what == "stop":
+            e.call(e.stop)
+        elif what == "resume":
+            e.call(e.resume)
+        elif what == "mode":
+            e.call(e.set_mode, args[0])
+        elif what == "moved":
+            e.call(e.place_bar, list(args))
+        elif what == "leave":
+            e.call(e.leave_box)
+        elif what == "open":
+            self.open(args[0])
+        elif what == "hide":
+            self.bar.hide()
+        elif what == "quit":
+            self.quit()
+
+    def open(self, name: str, tab: str = "") -> None:
+        import pages  # not needed at every start
+
+        if (page := self.pages.get(name)) is not None and name != "sent":
+            if tab:
+                page.draw(tab)
+            page.show()
+            return
+        if page is not None:
+            page.close()
+        gone = lambda: self.pages.pop(name, None)  # noqa: E731
+        if name == "settings":
+            page = pages.SettingsPage(self.look, self.engine, tab=tab or "model", on_close=gone, on_open=self.open, kept_out=lambda: self.bar.win.kept_out and self.canvas.kept_out, restart=self.restart)
+        elif name == "history":
+            page = pages.HistoryPage(self.look, self.engine, on_close=gone, again=lambda title: self.does("say", title))
+        else:
+            page = pages.SentPage(self.look, self.engine, on_close=gone)
+        self.pages[name] = page
+        page.show()
+
+    def _dress_again(self, s: Settings) -> None:
+        """Other colors: make every window anew."""
+        opened = {n: getattr(p, "tab", "") for n, p in self.pages.items()}
+        for page in list(self.pages.values()):
+            page.close()
+        state, hidden = (self.bar.state, self.bar.detail, self.bar.mic), self.bar.hidden
+        self.cards.close()
+        self.canvas.close()
+        self.bar.close()
+        s.bar_pos = s.bar_pos or []
+        self._build(s)
+        self.bar.set_mic(state[2])
+        self.bar.set_state(*state[:2])
+        if not hidden:
+            self.bar.show()
+        for name, tab in opened.items():
+            self.open(name, tab)
+
+    # ------------------------------------------------------------------ the end
+    def quit(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        for page in list(self.pages.values()):
+            page.close()
+        for w in self.root.winfo_children():
+            if isinstance(w, tk.Toplevel):
+                w.withdraw()
+        self.root.update_idletasks()
+        self.engine.close()
+        self.root.destroy()
+
+    def restart(self, admin: bool = False) -> None:
+        """Close and open again, with more rights if the user agrees to the question of Windows."""
+        if sys.platform != "win32":
+            return
+        from skydive_agent.actions.windows_executor import relaunch_windows_as_admin
+
+        if relaunch_windows_as_admin(sys.executable, [str(HERE / "suisheng.py"), "--after-restart"]):
+            self.quit()
+
+
+def main() -> int:
+    from skydive_agent.actions.windows_executor import enable_windows_dpi_awareness
+
+    once = OneCopy()
+    if not once.first and not ("--after-restart" in sys.argv and once.wait(10)):
+        once.call()
+        return 0
+    store = Store()
+    path = log.start(store.folder)
+    print(f"[SuiSheng] Start. Python {sys.version.split()[0]}, {sys.platform}, log {path.name}", flush=True)
+    enable_windows_dpi_awareness()
+    os.chdir(store.folder if store.folder.is_dir() else HERE)
+    root = tk.Tk()
+    root.withdraw()
+    root.title("随声")
+    App(root, once=once).run()
+    print("[SuiSheng] Closed", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

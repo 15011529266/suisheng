@@ -368,6 +368,7 @@ class Mic:
         self.opened += 1
 
     def close(self): self.is_open = False
+    def devices(self): return []
 
 
 class Mouth:

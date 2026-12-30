@@ -298,6 +298,34 @@ def test_typing_into_our_own_box_stops_the_keys():
     assert k.see().window.hwnd == 30  # still looking at the program behind it
 
 
+def test_our_own_window_makes_way_for_the_click():
+    own = Window(90, "随声", "suisheng.exe", (0, 0, 1000, 1000), topmost=True)
+    k = Kit(form(), own, own=(90,))
+    k.d.activate(90)
+    k.see()
+    seen = []
+
+    def event(kind, _data):
+        seen.append(kind)
+        if kind == "in_the_way":
+            k.d.win(90).rect = (0, 900, 400, 1000)
+
+    k.desk.on_event = event
+    before = k.control("预览").clicks
+    k.control("预览").patterns.clear()  # only a real click works
+    assert k.do("click", "预览").ok and "in_the_way" in seen and k.control("预览").clicks == before + 1
+
+
+def test_a_window_that_stays_in_the_way_is_not_clicked():
+    own = Window(90, "随声", "suisheng.exe", (0, 0, 1000, 1000), topmost=True)
+    k = Kit(form(), own, own=(90,))
+    k.d.activate(90)
+    k.see()
+    k.control("预览").patterns.clear()
+    start = k.d.now
+    assert not k.do("click", "预览").ok and k.control("预览").clicks == 0 and k.d.now - start < 3 and "in_the_way" in k.events
+
+
 # ------------------------------------------------------------------ privacy
 def dark(img, box):
     x1, y1, x2, y2 = box

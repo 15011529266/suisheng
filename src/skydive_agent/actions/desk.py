@@ -603,7 +603,20 @@ class Desk:
         if a is None or a.hwnd != self.target:
             self.guard.arm(self.target)
 
+    def _make_way(self, *points: tuple[int, int]) -> None:
+        """SuiSheng's own bar or card may lie on the target. The window side moves it, then the click goes ahead."""
+        def in_the_way() -> bool:
+            own = self._own()
+            return bool(own) and any(self.api.root_at(*p) in own for p in points)
+
+        if in_the_way():
+            self.on_event("in_the_way", {})
+            end = self._clock() + 0.5
+            while in_the_way() and self._clock() < end:
+                self._sleep(0.01)
+
     def _mouse(self, point: tuple[int, int], button: str = "left", count: int = 1) -> None:
+        self._make_way(point)
         self.hands.send([Mouse(*point)])
         self.guard.check_point(*point)
         self.hands.send(click_events(*point, button=button, count=count, move=False))
@@ -690,6 +703,7 @@ class Desk:
         if where.point is None:
             return ActResult(False, "gone", "没有说明移到哪里")
         self._to_front()
+        self._make_way(where.point)
         self.guard.check_point(*where.point)
         self.hands.send([Mouse(*where.point)])
         return ActResult(True, how="mouse", name=where.target.name)
@@ -731,6 +745,7 @@ class Desk:
         l, t, r, b = clip(self.api.info(self.target).rect, self.api.virtual_screen())
         point = where.point or ((l + r) // 2, (t + b) // 2)
         self._to_front()
+        self._make_way(point)
         self.guard.check_point(*point)
         step = 120 if direction in ("up", "right") else -120
         self.hands.send([Mouse(*point)] + [Mouse(wheel=step, horizontal=direction in ("left", "right"))] * amount)
@@ -743,6 +758,7 @@ class Desk:
                 return ActResult(False, p.code if p.code != "none" else "gone", p.note or "拖动的起点或终点不清楚")
         assert a.point and b.point
         self._to_front()
+        self._make_way(a.point, b.point)
         self.guard.check_point(*a.point)
         self.hands.send([Mouse(*a.point)])
         self.monitor.held_buttons.add("left")

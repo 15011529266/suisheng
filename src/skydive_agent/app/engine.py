@@ -13,13 +13,15 @@ The window side calls `submit`, `answer`, `apply` … from its own thread and re
     added    text, kind                 an instruction that went into the running task
     mic      state                      off | on | hearing
     card     id, Card / card_gone id    a question with buttons
-    annotate shape, rect, text, number
-    numbers  [(number, rect)]
+    annotate shape, rect, text, number, hwnd    hwnd: the window it belongs to
+    numbers  [(number, rect)], hwnd     an empty list hides them
     metrics  dict
     notice   text, kind                 info | warn
     setup    text                       a model has to be chosen first
     settings Settings                   changed by the engine
     open     name                       settings | sent | history, asked for in words
+    speaking bool
+    step_aside                          SuiSheng's own window covers the place to click: hide it for a moment
 """
 from __future__ import annotations
 
@@ -44,11 +46,13 @@ from ..agent.steering import Instruction, classify, tidy
 from ..config import ASRConfig
 from ..llm.catalog import ModelSettings, create_model
 from ..llm.errors import ModelError
+from ..llm.ollama import Ollama
 from ..safety.gate import Gate
 from ..safety.privacy import Sent, Shield
 from ..skills.dictation import is_start, is_stop
 from ..skills.intents import parse
 from ..skills.router import Skills
+from ..skills.sites import find_site
 from ..skills.sound import alike
 from .hotkey import Hotkey
 from .settings import HOTKEYS, MODES, Settings, Store
@@ -58,6 +62,7 @@ from .voice import Listener, MicError, Microphone
 HOLD_S = 0.35  # a key held longer than this is "hold to talk"
 IDLE_MS = 8000  # with nothing said for this long the microphone is released
 NO_MODEL = "还没有选择模型。打开设置，选一个并填好 key"
+SEARCH = ("百度", "必应", "谷歌", "搜狗", "360搜索")
 
 _YES = re.compile(r"^(?:嗯?(?:好|对|是|行)的?|好吧|好啊|可以|没错|没问题|确定|确认|同意|允许|执行|继续|发送|发吧|发|做吧|去吧|来吧|ok|okay|yes|yep|sure|go ahead)(?:[吧啊呀了的]|，?谢谢)*$", re.I)
 _NO = re.compile(r"^(?:不|不行|不要|不可以|不能|不用|别|别发|别点|别做|先别|不同意|不允许|拒绝|不是|no|nope|don'?t)(?:[吧啊呀了]|，?谢谢)*$", re.I)
@@ -294,7 +299,39 @@ class Engine(PilotUI):
 
         return await check_settings(chosen)
 
+    async def local_models(self) -> tuple[str, list[str]]:
+        """Version of Ollama and the models on this computer. Raises ModelError when it does not run."""
+        server = Ollama(self.settings.vendors["ollama"].base_url if "ollama" in self.settings.vendors else "")
+        try:
+            return await server.version(), [m.name for m in await server.installed()]
+        finally:
+            await server.aclose()
+
+    async def pull_model(self, name: str, progress: Callable[[str, float], None]) -> None:
+        server = Ollama(self.settings.vendors["ollama"].base_url if "ollama" in self.settings.vendors else "")
+        try:
+            async for text, part in server.pull(name):
+                progress(text, part)
+        finally:
+            await server.aclose()
+
     # ================================================================== settings
+    def microphones(self) -> list[str]:
+        return self.mic.devices() if self._ready.is_set() else []
+
+    @staticmethod
+    def search_engines() -> list[str]:
+        return [name for name in SEARCH if find_site(name) is not None]
+
+    @staticmethod
+    def is_admin() -> bool | None:
+        """None: does not matter on this system."""
+        if sys.platform != "win32":
+            return None
+        from ..actions.windows_executor import is_windows_admin_or_high_integrity
+
+        return is_windows_admin_or_high_integrity()
+
     async def apply(self, new: Settings) -> None:
         """Take over changed settings at once, without a restart."""
         old, self.settings = self.settings, deepcopy(new)
@@ -408,6 +445,26 @@ class Engine(PilotUI):
         if cid in self._cards and not self._cards[cid][1].done():
             self._cards[cid][1].set_result(option)
 
+    def stop(self) -> None:
+        """The stop button: also what was waiting for later."""
+        if self._ready.is_set():
+            self.pilot.queue.clear()
+            self.pilot.stop()
+            self.speaker.stop()
+
+    def resume(self) -> None:
+        if self._ready.is_set():
+            self.pilot.resume()
+
+    async def leave_box(self) -> None:
+        """The user does not want to type after all."""
+        if not self.pilot.busy:
+            await self.pilot.do(self._give_focus_back)
+
+    def place_bar(self, pos: list[int]) -> None:
+        self.settings.bar_pos = pos
+        self._later(self._save())
+
     def composing(self, on: bool) -> None:
         """The user is writing in SuiSheng's own box: no keys for other windows meanwhile."""
         self.desk.composing = on
@@ -446,10 +503,10 @@ class Engine(PilotUI):
         self.emit("task", title, state, note)
 
     def annotate(self, shape: str, rect: Any, text: str = "", number: int = 0) -> None:
-        self.emit("annotate", shape, rect, text, number)
+        self.emit("annotate", shape, rect, text, number, self.desk.target)
 
     def numbers(self, items: list[tuple[int, Any]]) -> None:
-        self.emit("numbers", items)
+        self.emit("numbers", items, self.desk.target)
 
     def heard(self, ins: Instruction) -> None:
         self.emit("added", ins.text, ins.kind)
@@ -483,6 +540,8 @@ class Engine(PilotUI):
         """From the thread that owns the hands."""
         if kind == "hands_off":
             self.emit("state", "waiting", "等你的手停下来再操作")
+        elif kind == "in_the_way":
+            self.emit("step_aside")
 
     # ================================================================== microphone
     @property

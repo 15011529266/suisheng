@@ -63,6 +63,7 @@ class Card:
     options: tuple[tuple[str, str], ...] = (("yes", "允许"), ("no", "拒绝"))
     button_only: bool = False  # a spoken yes is not enough
     timeout_s: float = 60.0
+    code: bool = False  # the detail is a command, to be shown letter by letter
 
 
 class PilotUI:
@@ -557,7 +558,7 @@ class Pilot:
             exe, name = obs.window.exe, obs.app
             if obs.policy == "ask":
                 pick = await self.choose(Card(
-                    "privacy", f"可以把“{name}”的画面发给 {model.name} 吗？", "AI 要看到聊天窗口才能帮你操作。密码框和卡号会先涂黑。",
+                    "privacy", f"可以把“{name}”的画面发给“{model.name}”吗？", "AI 要看到聊天窗口才能帮你操作。密码框和卡号会先涂黑。",
                     options=(("task", "这次可以"), ("always", "以后都可以"), ("no", "不可以")), timeout_s=120))
             else:
                 pick = await self.choose(Card(
@@ -770,7 +771,7 @@ class Pilot:
 
     async def confirm(self, decision: Decision, scene: Scene) -> bool:
         options = (("yes", "允许"), *((("task", "这次任务里都允许"),) if decision.rememberable else ()), ("no", "拒绝"))
-        pick = await self.choose(Card("confirm", decision.title, decision.detail, decision.lines, options, decision.button_only, 180 if decision.lines else 60))
+        pick = await self.choose(Card("confirm", decision.title, decision.detail, decision.lines, options, decision.button_only, 180 if decision.lines else 60, code=decision.category == "shell"))
         if pick == "task":
             self.gate.remember(decision.category, scene)
         return pick in ("yes", "task")
