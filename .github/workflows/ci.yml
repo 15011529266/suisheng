@@ -111,6 +111,22 @@ jobs:
           pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest-xdist execnet
           $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
           & "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe" -m pytest -q -n 4 -p no:cacheprovider
+      - name: A second desktop (a trial, see docs/second-desktop.md)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          # Whoever was signed in before the feature was switched on has to give the password. This machine lives for one run.
+          $word = "Aa1!" + [guid]::NewGuid().ToString("N").Substring(0, 20)
+          Write-Output "::add-mask::$word"
+          Set-LocalUser $env:USERNAME -Password (ConvertTo-SecureString $word -AsPlainText -Force)
+          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" fDenyTSConnections 0
+          $env:SUISHENG_PROBE_PASSWORD = $word
+          $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
+          & "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe" tests\windows\second_desktop.py --run --enable
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
