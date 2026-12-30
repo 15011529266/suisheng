@@ -34,7 +34,7 @@ jobs:
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libportaudio2 python3-tk x11-xserver-utils xdotool xvfb
+          sudo apt-get install -y --no-install-recommends libportaudio2 python3-tk x11-xserver-utils xdotool xvfb openbox
           pip install -e ".[dev]" mss pytest-xdist
           pip install --no-deps silero-vad
       - name: Python

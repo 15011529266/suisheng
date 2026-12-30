@@ -414,6 +414,27 @@ def test_every_page_opens_and_switches_take_effect_at_once(ui):
     u.until(lambda: u.prog.engine.listener.words == ["张珊", "李四光"])
 
 
+def test_choosing_the_browser_for_web_pages(ui, monkeypatch):
+    u = ui()
+    e, asked = u.prog.engine, []
+
+    async def sign_in():
+        asked.append(1)
+        raise OSError("没有找到 Chrome 或 Edge")
+
+    monkeypatch.setattr(e, "web_sign_in", sign_in)
+    u.app.open("settings", "work")
+    page = u.app.pages["settings"]
+    u.click("打开专用窗口", page.win)
+    u.until(lambda: "没有找到 Chrome 或 Edge" in u.texts(page.win))
+    u.click("日常的 Chrome", page.win)
+    u.until(lambda: e.skills.web.browser.daily)
+    assert "chrome://inspect" in u.texts(page.win) and "打开专用窗口" not in u.texts(page.win) and e.settings.web == "daily"
+    u.click("不用", page.win)
+    u.until(lambda: e.skills.web.off)
+    assert asked == [1]
+
+
 def test_a_mode_chosen_by_voice_shows_in_the_open_settings(ui):
     u = ui()
     u.app.open("settings", "work")

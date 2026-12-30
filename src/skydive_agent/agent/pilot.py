@@ -964,7 +964,9 @@ class Pilot:
             return ActResult(False, "unsupported", "没有这个工具"), ""
         if cmd.verb in ("tool", "run_shell"):
             res = await self.race(self.skills.run(cmd))
-            return ActResult(res.ok, "ok" if res.ok else "error", "" if res.ok else res.text, how="tool", verify="ok" if res.ok else "unknown"), res.text if res.ok else ""
+            if res.view and self._talk is not None:
+                self._talk.show(res.view, private=self._stays_here)
+            return ActResult(res.ok, "ok" if res.ok else "error", "" if res.ok else res.text, how="tool", verify="ok" if res.ok and res.sure else "unknown"), res.text if res.ok else ""
         return await self.launch(cmd.verb, str(cmd.args.get("text") or "")), ""
 
     async def launch(self, verb: str, text: str) -> ActResult:

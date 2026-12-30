@@ -58,6 +58,7 @@ plan "输入 | 搜索框 | 张三"
 plan "按键 |  | enter"
 步骤可以超过 5 行。用户同意后你再执行。"""
 WEEKDAYS = "一二三四五六日"
+VIEW_STEPS = 4  # the step that brought it counts too
 MAX_TOKENS = 8192  # room for a long text to type
 
 
@@ -114,6 +115,9 @@ class Dialogue:
     fresh: list[str] = field(default_factory=list)  # not yet seen by the model
     notes: list[str] = field(default_factory=list)
     secrets: list[str] = field(default_factory=list)  # notes from windows that must not leave this computer
+    view: str = ""  # what a tool showed last, such as a web page; it goes away like an old picture
+    view_left: int = 0
+    view_private: bool = False
 
     def head(self) -> str:
         t = time.localtime(self.started)
@@ -136,6 +140,9 @@ class Dialogue:
     def add(self, actions: str, result: str, *, private: bool = False) -> None:
         self.turns.append(Turn(actions, result, private))
 
+    def show(self, view: str, *, private: bool = False) -> None:
+        self.view, self.view_left, self.view_private = view, VIEW_STEPS, private
+
     def request(self, obs: Observation | None, *, rule: str = "", remark: str = "", mode: str = "drive", think: bool = False, extra: Iterable[Shot] = (),
                 max_tokens: int = MAX_TOKENS, system: str = "", local: bool = False) -> Request:
         lines: list[str] = []
@@ -151,6 +158,8 @@ class Dialogue:
             lines.append(remark)
         if obs is not None:
             lines.append(describe_view(obs))
+        if self.view and (local or not self.view_private):
+            lines.append(self.view)
         lines.append("下一步：")
         shots = (*extra, *obs.shots) if obs is not None else tuple(extra)
         turns = tuple(self.turns) if local else tuple(Turn(*HIDDEN) if t.private else t for t in self.turns)
@@ -160,6 +169,9 @@ class Dialogue:
         """The model has read the newest instructions; they stay in force."""
         self.corrections += self.fresh
         self.fresh = []
+        self.view_left -= 1
+        if self.view_left <= 0:
+            self.view = ""
 
 
 def describe_view(obs: Observation) -> str:

@@ -27,6 +27,7 @@ MODES = {"drive": "接管", "plan": "先看计划", "guide": "画圈引导"}
 LEVELS = {"smart": "智能", "every": "每步都问", "never": "不问"}
 HOTKEYS = {"ctrl+space": "Ctrl + 空格", "alt+space": "Alt + 空格", "ctrl+alt+space": "Ctrl + Alt + 空格", "ctrl+shift+space": "Ctrl + Shift + 空格", "f9": "F9"}
 LISTEN = {"short": "说完自动关", "always": "一直听"}
+WEB = {"own": "专用窗口", "daily": "日常的 Chrome", "off": "不用"}
 USES = {"both": "两边配合", "cloud": "只用云端", "local": "只用本地"}
 
 
@@ -134,6 +135,7 @@ class Settings:
     trusted: list[str] = field(default_factory=list)
     search: str = "百度"
     folders: list[str] = field(default_factory=lambda: ["桌面", "下载", "文档"])
+    web: str = "own"  # which browser the web tools use
     # voice
     hotkey: str = "ctrl+space"
     listen: str = "short"
@@ -185,7 +187,7 @@ class Settings:
         return PrivacySettings(self.mask_passwords, self.mask_numbers, self.mask_other_windows, self.chats)
 
     def skills(self) -> SkillSettings:
-        return SkillSettings(search=self.search, folders=self.folders)
+        return SkillSettings(search=self.search, folders=self.folders, web=self.web)
 
 
 def _clean(value: Any, like: Any, kind: str) -> Any:
@@ -246,7 +248,7 @@ class Store:
                     if not c.key:
                         self.note = f"{VENDORS[name].title}的 key 在这台电脑上解不开，请重新填一次"
                 s.vendors[name] = c
-        for name, allowed in (("mode", MODES), ("confirm", LEVELS), ("hotkey", HOTKEYS), ("listen", LISTEN), ("use", USES)):
+        for name, allowed in (("mode", MODES), ("confirm", LEVELS), ("hotkey", HOTKEYS), ("listen", LISTEN), ("use", USES), ("web", WEB)):
             if getattr(s, name) not in allowed:
                 setattr(s, name, getattr(Settings(), name))
         if s.vendor not in VENDORS:

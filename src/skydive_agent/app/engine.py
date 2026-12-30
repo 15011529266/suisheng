@@ -425,6 +425,7 @@ class Engine(PilotUI):
         self.gate.level = s.confirm
         self.pilot.settings = replace(self.pilot.settings, mode=s.mode, token_limit=s.token_limit)
         self.skills.settings, self.skills.files.allowed = s.skills(), list(s.folders)
+        self.skills.web.use(s.web)
         self.listener.words = list(s.words)
         if (old.lead(), old.helper()) != (s.lead(), s.helper()):
             if self.pilot.busy:
@@ -678,6 +679,10 @@ class Engine(PilotUI):
                 await self.pilot.do(self.desk.prefetch)
         except (ModelError, OSError) as exc:
             print(f"[SuiSheng] prepare: {exc}", flush=True)
+
+    async def web_sign_in(self) -> None:
+        """Open the browser for the web tools in the ordinary way, so the user can sign in to web sites."""
+        await asyncio.to_thread(self.skills.web.browser.sign_in)
 
     async def close_mic(self) -> None:
         await asyncio.to_thread(self.mic.close)

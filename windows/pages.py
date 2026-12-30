@@ -22,7 +22,7 @@ if __package__:
 else:
     import look as lk
 
-from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, USES, Settings, VendorChoice
+from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, USES, WEB, Settings, VendorChoice
 from skydive_agent.llm.catalog import VENDORS, ModelSettings
 from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
 
@@ -422,6 +422,22 @@ class SettingsPage(Page):
             look.label(line, look.fit(f, look.sp(480)), 13, "soft").pack(side="left")
             look.button(line, "移除", lambda f=f: (self.put(folders=[x for x in s.folders if x != f]), self.draw()), "link", size=12, height=26).pack(side="right")
         look.button(place, "添加文件夹", self._add_folder, "plain", size=12, height=28).pack(anchor="w", pady=(look.sp(6), 0))
+        panel = self.section("后台做网页")
+        look.segmented(self.row(panel, "用哪个浏览器", {"own": "随声专用的窗口，平时最小化，不占你的鼠标和屏幕", "daily": "需要 Chrome 144 以上，每次连接 Chrome 都会问你",
+                                                     "off": "网页也看着屏幕操作"}[s.web]), list(WEB.items()), s.web, lambda v: (self.put(web=v), self.draw())).pack()
+        if s.web == "own":
+            place = self.row(panel, "登录网站", "在专用窗口里登录一次，以后一直有效。登录完关掉窗口")
+            note = look.label(panel, "", 13, "red", width=look.sp(560))
+
+            def failed(_res: Any, exc: BaseException | None) -> None:
+                if exc is not None and note.winfo_exists():
+                    note.configure(text=str(exc))
+                    note.pack(anchor="w", pady=(0, look.sp(8)))
+
+            look.button(place, "打开专用窗口", lambda: self.later(self.engine.call(self.engine.web_sign_in), failed), "plain").pack()
+        elif s.web == "daily":
+            look.label(panel, "先在 Chrome 地址栏输入 chrome://inspect/#remote-debugging，勾选允许远程调试。随声只用自己打开的标签页，要看你打开的其他标签页会先问你。", 13, "soft",
+                       width=look.sp(560)).pack(anchor="w", pady=(0, look.sp(8)))
         if self.engine.is_admin() is False:
             panel = self.section("管理员窗口")
             look.button(self.row(panel, "操作用管理员身份运行的软件", "Windows 不让普通软件操作它们。需要时再重启，平时不用"), "用管理员身份重启", lambda: self._restart(True)).pack()
