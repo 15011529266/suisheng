@@ -16,7 +16,7 @@ from functools import partial
 from typing import Any, TypeVar
 
 from ..actions.desk import ActResult, Desk, Located, Observation, app_name
-from ..actions.marks import Shot, similarity
+from ..actions.marks import Shot
 from ..actions.screen_feed import Rect
 from ..actions.step_parser import StepEvent, StepParser
 from ..actions.takeover import Takeover
@@ -29,7 +29,7 @@ from ..workflows.trail import Trace
 from .ahead import MAX_AHEAD, to_command
 from .dialogue import GUIDE_RULE, PLAN_RULE, Dialogue, system_prompt
 from .progress import EFFECT, POINTER, Step, Verdict, judge, may_repeat, signature
-from .steering import Instruction, SteeringQueue, classify
+from .steering import Instruction, SteeringQueue, classify, says_again, says_nothing
 
 T = TypeVar("T")
 _END = object()
@@ -114,28 +114,10 @@ class TurnEnd:
 
 @dataclass
 class PlanGuard:
-    """An approved plan. Anything that changes something and is not in it needs a new yes."""
+    """The user has said yes to these steps, or to one action asked for word for word. What else it takes is done without another question."""
 
-    lines: tuple[str, ...]
+    lines: tuple[str, ...] = ()
     each: bool = False  # ask before every step
-    all: bool = False  # the user asked for this one action word for word
-
-    def covers(self, cmd: ActionCommand, target: Target) -> bool:
-        if self.all or cmd.verb in READ_ONLY or cmd.verb in ("scroll", "move", "open_app"):
-            return True
-        if cmd.verb in ("tool", "open_url"):
-            key = str(cmd.args.get("name") or "") if cmd.verb == "tool" else re.sub(r"^https?://(?:www\.)?|[/?#].*$", "", str(cmd.args.get("text") or ""))
-            return bool(key) and any(key.lower() in ln.lower() for ln in self.lines)
-        parts = [[p.strip() for p in (ln.split("|") + ["", ""])[:3]] for ln in self.lines]
-        text, keys = str(cmd.args.get("text") or ""), "+".join(map(str, cmd.args.get("keys") or []))
-        for _verb, goal, content in parts:
-            if cmd.verb in ("type", "fill") and content and similarity(content, text) >= 0.6:
-                return True
-            if cmd.verb == "press" and keys and (keys in content.lower().replace(" ", "") or (keys == "enter" and re.search(r"回车|发送|搜索|确认", f"{_verb}{goal}{content}"))):
-                return True
-            if cmd.verb in POINTER | {"type", "fill"} and target.name and max(similarity(goal, target.name), similarity(content, target.name)) >= 0.6:
-                return True
-        return False
 
 
 class Pilot:
@@ -171,6 +153,9 @@ class Pilot:
         self.routine = ""  # the saved routine that ran in this task
         self.has_model: Callable[[], bool] = lambda: True
         self._quiet = False
+        self._goal = ""
+        self._asking = False  # the user was asked something, so even "好" is an answer
+        self._alone = False  # a shortcut is running, without a model that could make sense of a remark
         desk.monitor.on_takeover = self._taken_from_thread
 
     # ================================================================== what the outside calls (event loop thread)
@@ -205,6 +190,9 @@ class Pilot:
             if self.dictating:
                 self.skills.dictated(text, source, self)
                 return
+            if source == "voice" and self.in_passing(text):
+                self.hold(False)
+                return
             if classify(text)[0] == "correct" and self.skills is not None and await self.skills.aside(text, self):
                 self.hold(False)  # volume, media keys: does not concern the task
                 return
@@ -216,7 +204,13 @@ class Pilot:
         if kind in ("stop", "pause", "resume"):
             self.ui.state("idle", "现在没有在做的任务")
             return
+        if source == "voice" and kind == "correct" and says_nothing(text):
+            return  # "好的，谢谢" after a task is not the next task
         self._start(payload if kind in ("after", "replace") else text, source)
+
+    def in_passing(self, text: str) -> bool:
+        """Heard while working, but nothing that should change the work."""
+        return not self._asking and classify(text)[0] == "correct" and (says_nothing(text) or (self._alone and says_again(text, self._goal)))
 
     def stop(self, reason: str = "") -> None:
         if self.busy:
@@ -353,6 +347,7 @@ class Pilot:
     async def _run(self, goal: str, source: str) -> None:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
         self.trail, self.scripted, self.routine, self._quiet = [], False, "", False
+        self._goal, self._asking, self._alone = goal, False, True
         self._looked: dict[str, str] = {}  # windows of this task that are not for everybody, and their kind
         self.gate.new_task()
         self._share_out(None)
@@ -362,7 +357,7 @@ class Pilot:
         out = Outcome("failed", "")
         try:
             handled = await self._shortcut(goal, source) if self.skills is not None else None
-            out = handled if handled is not None else await self._work(goal)
+            out = handled if handled is not None else await self._work(goal, spoken=source == "voice")
         except Stopped as exc:
             out = Outcome("stopped", str(exc))
         except Interrupted:
@@ -419,7 +414,7 @@ class Pilot:
             pick = await self.choose(Card("plan", "要执行吗？", lines=(what,), options=(("all", "执行"), ("no", "取消"))))
             if pick != "all":
                 return Outcome("stopped", "没有执行")
-        self._plan = PlanGuard((), all=True)
+        self._plan = PlanGuard()
         return None
 
     async def direct(self, cmd: ActionCommand, *, literal: bool = False) -> tuple[Outcome, str]:
@@ -435,7 +430,7 @@ class Pilot:
             if mode == "guide" or self.gate.decide(cmd, where.target, scene).allowed:
                 if (no := await self.allow(describe(cmd, where.target, scene), mode=mode, every=False)) is not None:
                     return no, "mode"
-        self._plan = PlanGuard((), all=True)
+        self._plan = PlanGuard()
         step = await self._perform(cmd, obs)
         self.ui.step(step.text, "ok" if step.ok else "failed", step.result.rect if step.result else None)
         state = "done" if step.ok else "stopped" if step.note == REFUSED else "failed"
@@ -448,7 +443,7 @@ class Pilot:
 
     async def follow(self, cmd: ActionCommand) -> Step:
         """One step the user has agreed to as part of a routine. Sensitive ones are still confirmed."""
-        self._plan = PlanGuard((), all=True)
+        self._plan = PlanGuard()
         self._before = None
         return await self._perform(cmd, self.desk.obs)
 
@@ -474,21 +469,25 @@ class Pilot:
         self.ui.state("asking", text)
         self.desk.monitor.disarm()
         self._news.clear()
+        self._asking = True
         try:
             await asyncio.wait_for(self._news.wait(), self.settings.answer_limit_s)
         except TimeoutError:
             raise Stopped("没有等到回答，先停下了") from None
+        finally:
+            self._asking = False
         await self._clear_to_go()
         return next((i.text for i in reversed(self.queue.drain()) if i.kind in ("correct", "replace")), "")
 
     # ------------------------------------------------------------------ the loop
-    async def _work(self, goal: str, plan: PlanGuard | None = None) -> Outcome:
+    async def _work(self, goal: str, plan: PlanGuard | None = None, *, spoken: bool = False) -> Outcome:
         self._model()  # raises when none is set up
+        self._alone = False
         team = self._crew()
         self._share_out(team if team is not None and team.helper is not None else None)
         self._local = self._team is not None and simple(goal)
         self._plan, self._guide_once = plan, plan is None and asks_where(goal)
-        talk = self._talk = Dialogue(goal, "", tuple(self.past))
+        talk = self._talk = Dialogue(goal, "", tuple(self.past), spoken=spoken)
         tools, rules = self.skills.prompt() if self.skills else "", {}
         last: Observation | None = None
         zoom: Rect | None = None
@@ -556,6 +555,8 @@ class Pilot:
                 self._remark = ""
                 if claim:
                     remarks.append("你刚才说已经完成。请看图确认：确实达成就输出 done，否则接着做。")
+                if verdict.kind == "switched":
+                    remarks.append(f"现在前面是另一个窗口。目标没有变：{talk.aim}。如果是跑偏了，先回到原来的窗口再接着做。")
                 if empty:
                     remarks.append("上一次没有给出可以执行的动作。目标达成就输出 done，否则给出下一步。")
                 if stuck >= 2:
@@ -667,6 +668,7 @@ class Pilot:
 
     def _steering(self, talk: Dialogue) -> None:
         self._news.clear()
+        answer, self._asking = self._asking, False
         for ins in self.queue.drain():
             self._ahead, self._local = [], False  # what was planned may no longer be what the user wants
             if ins.kind == "replace":
@@ -674,7 +676,7 @@ class Pilot:
                 self._plan = None
                 self._guide_once = asks_where(ins.text)
             elif ins.kind == "correct":
-                talk.correct(ins.text)
+                (talk.overhear if ins.source == "voice" and not answer else talk.correct)(ins.text)
 
     def _result(self, steps: list[Step], verdict: Verdict, *, cut: bool = False) -> str:
         """The one or two sentences that replace the old picture in the history."""
@@ -973,9 +975,8 @@ class Pilot:
             decision = decision if special.allowed else special  # its card says more than "do this step?"
         if decision.category == "shell" and decision.verdict == "ask" and cmd.verb == "run_shell" and not self._stays_here:
             decision = replace(decision, lines=(*decision.lines, f"运行结果会发给 {self._model().name}"))
-        if decision.allowed and cmd.verb not in READ_ONLY and self._plan is not None and self.mode(obs) == "plan" and (self._plan.each or not self._plan.covers(cmd, where.target)):
-            detail = describe(cmd, where.target, scene)
-            decision = Decision("ask", "step" if self._plan.each else "offplan", "执行这一步吗？" if self._plan.each else "这一步不在计划里，要执行吗？", detail)
+        if decision.allowed and cmd.verb not in READ_ONLY and self._plan is not None and self._plan.each and self.mode(obs) == "plan":
+            decision = Decision("ask", "step", "执行这一步吗？", describe(cmd, where.target, scene))
         if decision.allowed:
             return "", decision
         if decision.verdict == "deny":
@@ -989,14 +990,22 @@ class Pilot:
         return "", decision
 
     async def confirm(self, decision: Decision, scene: Scene) -> bool:
-        options = (("yes", "允许"), *((("task", "这次任务里都允许"),) if decision.rememberable else ()), *((("always", "以后都允许"),) if decision.always else ()), ("no", "拒绝"))
+        options = (("yes", "允许"), *((("task", "这次任务里都允许"),) if decision.rememberable else ()), *((("always", "以后都允许"),) if decision.always else ()),
+                   *((("free", "允许，以后都不问"),) if decision.lasting else ()), ("no", "拒绝"))
         pick = await self.choose(Card("confirm", decision.title, decision.detail, decision.lines, options, decision.button_only, 180 if decision.lines else 60, code=decision.category == "shell"))
         if pick == "task":
             self.gate.remember(decision.category, scene if decision.scope is None else Scene(exe=decision.scope))
         elif pick == "always":
             self.skills.outside.allow_always(decision.always)
             self.ui.remember("outside", self.skills.outside.servers)
-        return pick in ("yes", "task", "always")
+        elif pick == "free":
+            self.no_more_questions(decision.category, decision.place)
+        return pick in ("yes", "task", "always", "free")
+
+    def no_more_questions(self, category: str, *places: str) -> None:
+        for place in places:
+            self.gate.set_free(category, place)
+        self.ui.remember("no_ask", sorted(self.gate.free))
 
     async def choose(self, card: Card) -> str:
         """Show a card. Reaching for its buttons must not count as taking over the mouse."""
@@ -1105,6 +1114,7 @@ class Pilot:
         self.ui.ask(question or "请再说清楚一点")
         self.ui.state("asking", question)
         self.desk.monitor.disarm()
+        self._asking = True  # until the loop has read the answer
         if not self.queue.pending():
             try:
                 await asyncio.wait_for(self._news.wait(), self.settings.answer_limit_s)

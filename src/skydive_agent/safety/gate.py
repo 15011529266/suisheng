@@ -1,7 +1,8 @@
 """Decides for every single action: do it, ask first, or refuse.
 
 All models, shortcuts, tools, batches and background actions pass through `Gate.decide`. Speed never
-skips it. Payments, deletions and shell commands are asked about at every level.
+skips it. Payments, deletions and shell commands are asked about at every level. For some of the others the
+user can say on the card that there is no need to ask again.
 """
 from __future__ import annotations
 
@@ -10,15 +11,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..types import ActionCommand
-from .apps import BROWSER_EXES, CHAT_EXES, MAIL_EXES, TERMINAL_EXES, AppRules
+from .apps import BROWSER_EXES, CHAT_EXES, MAIL_EXES, TERMINAL_EXES, AppRules, host_of
 from .commands import explain, forbidden
 
 ALWAYS_ASK = frozenset({"pay", "delete", "shell", "process"})
+LASTING = {"send": "发送", "submit": "提交", "files": "改动文件", "office": "改 Office 文件", "clipboard": "看剪贴板"}  # "do not ask again" may be offered
+_EVERYWHERE = {"files", "office", "clipboard"}  # and holds for all of them, not for one program or site
 READ_ONLY = frozenset({"say", "ask", "note", "done", "fail", "escalate", "plan", "next", "wait", "zoom_in", "annotate", "noop"})
 _TITLES = {
     "send": "要发送吗？", "pay": "要付款吗？", "delete": "要删除吗？", "submit": "要提交吗？", "install": "要安装或运行吗？", "account": "要改动账号吗？",
-    "share": "要分享出去吗？", "shell": "要运行这条命令吗？", "unknown": "要点这个位置吗？", "tool": "要使用这个工具吗？", "step": "要执行这一步吗？",
-    "offplan": "这一步不在计划里，要执行吗？", "files": "要改动这些文件吗？", "process": "要结束这个程序吗？", "url": "要打开这个网址吗？", "clipboard": "可以让 AI 看剪贴板里的内容吗？",
+    "share": "要分享出去吗？", "shell": "要运行这条命令吗？", "tool": "要使用这个工具吗？", "step": "要执行这一步吗？",
+    "files": "要改动这些文件吗？", "process": "要结束这个程序吗？", "url": "要打开这个网址吗？", "clipboard": "可以让 AI 看剪贴板里的内容吗？",
     "tabs": "可以让 AI 看你日常浏览器里打开的网页吗？", "office": "要改这个文件吗？",
 }
 
@@ -89,10 +92,15 @@ class Decision:
     lines: tuple[str, ...] = ()  # what exactly would happen, one line each
     scope: str | None = None  # what "for the rest of this task" is limited to: a program, a site, a file
     always: str = ""  # the tool for which "from now on" may be offered
+    place: str = ""  # program or site for which "do not ask again" would hold
 
     @property
     def allowed(self) -> bool:
         return self.verdict == "allow"
+
+    @property
+    def lasting(self) -> bool:
+        return self.category in LASTING and not self.always and bool(self.place or self.category in _EVERYWHERE)
 
 
 ALLOW = Decision("allow")
@@ -103,6 +111,7 @@ class Gate:
     level: str = "smart"  # smart | every | never
     rules: AppRules = field(default_factory=AppRules)
     remembered: set[str] = field(default_factory=set)
+    free: set[str] = field(default_factory=set)  # what the user does not want to be asked about any more
 
     def new_task(self) -> None:
         self.remembered.clear()
@@ -110,12 +119,25 @@ class Gate:
     def remember(self, category: str, scene: Scene) -> None:
         self.remembered.add(f"{category}|{scene.exe}")
 
+    @staticmethod
+    def key(category: str, place: str = "") -> str:
+        return category if category in _EVERYWHERE else f"{category}|{place.lower()}"
+
+    def set_free(self, category: str, place: str = "") -> None:
+        if category in LASTING:
+            self.free.add(self.key(category, place))
+
+    def is_free(self, category: str, place: str = "") -> bool:
+        return self.level != "every" and category in LASTING and self.key(category, place) in self.free
+
     def ask(self, category: str, detail: str, scene: Scene = Scene(), *, title: str = "", lines: tuple[str, ...] = ()) -> Decision:
         """The question for a category, unless the user has already answered it for this task."""
-        if f"{category}|{scene.exe}" in self.remembered and category not in ALWAYS_ASK:
+        exe = scene.exe.lower()
+        place = host_of(scene.url) if exe in BROWSER_EXES else exe  # a browser is many places
+        if category not in ALWAYS_ASK and (f"{category}|{scene.exe}" in self.remembered or self.is_free(category, place)):
             return ALLOW
         return Decision("ask", category, title or _TITLES[category], detail, button_only=category in ALWAYS_ASK,
-                        rememberable=category in ("unknown", "step", "tool", "clipboard", "tabs", "office"), lines=lines, scope=scene.exe)
+                        rememberable=category in ("step", "tool", "clipboard", "tabs", "office"), lines=lines, scope=scene.exe, place=place)
 
     # -- modes
     def mode_block(self, cmd: ActionCommand, mode: str, *, approved: bool = False) -> str:
@@ -127,6 +149,11 @@ class Gate:
     # -- one action
     def decide(self, cmd: ActionCommand, target: Target, scene: Scene) -> Decision:
         category, detail = self.categorize(cmd, target, scene)
+        if category == "unknown":
+            # Asking the user about every place without a name would never end. The model has to say what is there, and that was judged.
+            if self.level != "never" and not cmd.args.get("name"):
+                return Decision("deny", category, reason='没有写出要点的是什么。请写成 click x y "名字" 再来一次')
+            category = detail = ""
         if self.level == "every" and cmd.verb not in READ_ONLY and cmd.verb not in ("scroll", "move"):
             category, detail = category or "step", detail or describe(cmd, target, scene)
         if not category or (self.level == "never" and category not in ALWAYS_ASK):
@@ -151,7 +178,8 @@ class Gate:
             if verb == "right_click":
                 return "", ""  # opens a menu; choosing an entry is checked again
             if not target.known:
-                return "unknown", f"{where}：这里没有可识别的名字" + (f"，AI 说是“{args['name']}”" if args.get("name") else "")
+                claimed = str(args.get("name") or "")
+                return sensitivity(claimed) or "unknown", f"{where}：{claimed}（按 AI 的说法，这里读不到名字）"
             cat = sensitivity(target.name)
             if cat and target.type in _NON_ACTION_TYPES and cat not in ("pay", "delete"):
                 cat = ""

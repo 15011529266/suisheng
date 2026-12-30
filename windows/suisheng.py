@@ -221,7 +221,7 @@ class App:
         self.bar.hear(text, final)
 
     def on_added(self, text: str, kind: str) -> None:
-        self.bar.flash(f"{'排在后面' if kind == 'later' else '收到'}：{text}", "accent", 1.8)
+        self.bar.flash(f"{'排在后面' if kind == 'after' else '收到'}：{text}", "accent", 1.8)
 
     def on_mic(self, state: str) -> None:
         if state != "off" and self.bar.hidden:

@@ -204,13 +204,92 @@ def test_new_instruction_replaces_the_answer_that_is_being_written():
         await pilot.submit("打开文件菜单")
         while not m.requests:
             await asyncio.sleep(0.001)
-        await pilot.submit("别点那个，换右边那个标签页", source="voice")
+        await pilot.submit("别点那个，换右边那个标签页")
         await asyncio.wait_for(pilot.wait(), 20)
     go(scenario())
     r = m.requests[1]
     assert m.cancelled == 1 and "【用户刚刚说，优先于原目标】别点那个，换右边那个标签页" in r.now and "打开文件菜单" in r.goal
     assert r.now.index("别点那个") < r.now.index("【当前窗口】") and k.control("文件(F)").silent == 0 and k.control("编辑(E)").silent == 1
     assert "用户之前的纠正，仍然有效：别点那个，换右边那个标签页" in m.requests[2].now
+
+
+def test_what_was_heard_in_between_never_pushes_the_goal_aside():
+    """Speech recognition gets words wrong. The model may use them, but the goal stays the goal."""
+    k = Kit(form())
+    m = Model("click {文件(F)}\n" + "wait 50\n" * 40, 'click {编辑(E)}\ndone "好"', 'done "好"', delay=0.005)
+    pilot, _ui = make(k, m)
+
+    async def scenario():
+        await pilot.submit("打开编辑菜单", source="voice")
+        while not m.requests:
+            await asyncio.sleep(0.001)
+        await pilot.submit("颠斗棒球太放时间", source="voice")
+        await asyncio.wait_for(pilot.wait(), 20)
+    go(scenario())
+    first, second, third = m.requests
+    assert "同音字" in first.goal and "优先于原目标" not in second.now and "【用户刚刚说】颠斗棒球太放时间" in second.now and "目标没有变：打开编辑菜单" in second.now
+    assert "用户之前的纠正" not in third.now and "可能听错，和目标有关的才算数）：颠斗棒球太放时间" in third.now
+    assert k.control("编辑(E)").silent == 1
+
+
+def test_polite_words_and_the_goal_once_more_do_not_disturb():
+    k = Kit(form())
+    m = Model("wait 50\n" * 12, 'done "好"', delay=0.003)
+    pilot, _ui = make(k, m)
+
+    async def scenario():
+        await pilot.submit("把标题改成红色", source="voice")
+        while not m.requests:
+            await asyncio.sleep(0.001)
+        for text in ("好的，谢谢", "对对对", "太"):
+            pilot.hold(True)
+            await pilot.submit(text, source="voice")
+        assert m.cancelled == 0 and not pilot.queue.pending() and pilot._free.is_set()
+        await pilot.submit("标题改成红色", source="voice")
+        await asyncio.wait_for(pilot.wait(), 20)
+        await pilot.submit("好的谢谢", source="voice")
+        assert not pilot.busy
+    go(scenario())
+    assert len(m.requests) == 2 and "用户把目标又说了一遍：把标题改成红色" in m.requests[1].now and "可能听错" not in m.requests[1].now
+
+
+def test_another_task_has_to_be_asked_for_in_so_many_words():
+    k = Kit(form())
+    m = Model("wait 50\n" * 40, 'click {编辑(E)}', 'done "好"', delay=0.005)
+    pilot, _ui = make(k, m)
+
+    async def scenario():
+        await pilot.submit("打开文件菜单", source="voice")
+        while not m.requests:
+            await asyncio.sleep(0.001)
+        await pilot.submit("算了，帮我打开编辑菜单", source="voice")
+        await asyncio.wait_for(pilot.wait(), 20)
+    go(scenario())
+    assert "不做原来的目标了，改成：帮我打开编辑菜单" in m.requests[1].now and "改成：帮我打开编辑菜单" in m.requests[2].now
+
+
+def test_a_spoken_answer_counts_even_when_it_is_short():
+    k = Kit(form())
+    m = Model('ask "要保存吗？"', 'done "存了"', 'done "存了"')
+    pilot, ui = make(k, m)
+
+    async def scenario():
+        await pilot.submit("关掉这个", source="voice")
+        while not ui.asked:
+            await asyncio.sleep(0.001)
+        await pilot.submit("好的", source="voice")
+        await asyncio.wait_for(pilot.wait(), 5)
+    go(scenario())
+    assert "【用户刚刚说，优先于原目标】好的" in m.requests[1].now and "要保存吗" in m.requests[1].now
+
+
+def test_a_window_that_jumps_to_the_front_brings_the_goal_back_to_mind():
+    k = Kit(form(), notepad())
+    k.control("预览").on_click = lambda d, c: d.popup(Window(88, "今日头条", "ads.exe", (300, 300, 700, 500), [Control("button", "看看", (400, 440, 500, 470), patterns={"invoke"})]))
+    m = Model("click {预览}", 'done "好"', 'done "好"')
+    pilot, _ui = make(k, m)
+    go(run(pilot, "打开预览"))
+    assert "目标没有变：打开预览" in m.requests[1].now and "先退回来" in m.requests[0].system
 
 
 def test_stop_and_queue_for_later():
@@ -375,17 +454,43 @@ def test_every_acting_command_is_blocked_in_guide_mode():
     assert not k.d.calls and k.control("标题").text == "" and all("画圈引导模式下" in r.turns[-1].result for r in m.requests[1:5])
 
 
-def test_plan_first_then_only_what_was_planned():
+def test_chat_programs_need_no_plan():
+    k = Kit(wechat(), settings=PrivacySettings(chats={"weixin.exe": "allow"}))
+    w = k.d.win(20)
+    m = Model('type "在吗"\npress enter', 'type "忙吗"\npress enter', 'done "发了"', 'done "发了"')
+    pilot, ui = make(k, m, "free")
+    go(run(pilot, "问张三在吗"))
+    assert [(c.kind, c.title) for c in ui.cards] == [("confirm", "要发送吗？")] and ("free", "允许，以后都不问") in ui.cards[0].options
+    assert w.sent == ["在吗", "忙吗"] and ui.saved == {"no_ask": ["send|weixin.exe"]} and "【先看计划】" not in m.requests[0].now
+
+
+def test_a_place_without_a_name_is_settled_between_the_model_and_this_computer():
+    k = Kit(form())
+    m = Model("click 560 500", 'click 560 500 "空白处"', 'done "好"', 'done "好"')
+    pilot, ui = make(k, m)
+    go(run(pilot, "点空白处"))
+    assert not ui.cards and "没有写出要点的是什么" in m.requests[1].turns[0].result and k.d.calls
+
+
+def test_after_a_yes_to_the_plan_nothing_else_is_asked():
     k = Kit(wechat(), settings=PrivacySettings(chats={"weixin.exe": "allow"}))
     w = k.d.win(20)
     w.controls[0].patterns = set()
-    m = Model('type "先斩后奏"', 'plan "输入 | 输入框 | 在吗"\nplan "按键 |  | enter"', 'type "在吗"\npress enter', 'press ctrl+w', 'done "发了"')
-    pilot, ui = make(k, m, "all", "yes", "no")
+    m = Model('type "先斩后奏"', 'plan "输入 | 输入框 | 在吗"\nplan "按键 |  | enter"', 'type "在吗"\npress enter', 'press ctrl+w', 'done "发了"', 'done "发了"')
+    pilot, ui = make(k, m, "all", "yes", mode="plan")
     go(run(pilot, "问张三在吗"))
     assert "还没有得到同意" in m.requests[1].turns[0].result and "【先看计划】" in m.requests[0].now
     assert ui.cards[0].kind == "plan" and ui.cards[0].lines == ("输入 “输入框” ：在吗", "按键 ：enter")
-    assert [c.title for c in ui.cards[1:]] == ["要发送吗？", "这一步不在计划里，要执行吗？"]
-    assert w.sent == ["在吗"] and not any(0x57 in keys for keys in w.keys)
+    assert [c.title for c in ui.cards[1:]] == ["要发送吗？"]
+    assert w.sent == ["在吗"] and any(0x57 in keys for keys in w.keys)
+
+
+def test_step_by_step_asks_every_time():
+    k = Kit(form())
+    m = Model('plan "点击 | 编辑 | "', "click {编辑(E)}\nclick {文件(F)}", 'done "好"', 'done "好"')
+    pilot, ui = make(k, m, "each", "yes", "no", mode="plan")
+    go(run(pilot, "打开编辑菜单"))
+    assert [c.title for c in ui.cards[1:]] == ["执行这一步吗？"] * 2 and k.control("编辑(E)").silent == 1 and k.control("文件(F)").silent == 0
 
 
 def test_refused_plan_does_nothing():

@@ -2,6 +2,8 @@
 
 Voice and typed text go through one thread-safe queue. The running loop picks new entries up at once:
 a correction is placed at the top of the very next request, the original goal and the progress stay.
+
+What was heard may have been heard wrong, so spoken words never replace the goal unless the user says so.
 """
 from __future__ import annotations
 
@@ -11,6 +13,8 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
+
+from ..skills.sound import pinyin
 
 _EDGE = " \t\r\n。，,.!！?？~～、…\"“”'"
 _POLITE = re.compile(r"^(?:(?:那个|嗯+|啊+|呃+|哎+|诶+|喂|好的?|行|ok|okay)[，,。 ]*)+(?=.)", re.I)
@@ -26,6 +30,9 @@ _AFTER = re.compile(
     r"|(?:这个)?(?:任务)?完成(?:了)?(?:之后|以后|后)[，, ]*(?:再|就)?|(?:下一个|下个)任务(?:是|：|:)?|after (?:that|this),? ?(?:then )?)\s*(?=\S)", re.I)
 _REPLACE = re.compile(
     r"^(?:算了|不用了|不要了|停|停下|取消|别弄了|别做了|换个任务|换一个任务|不做这个了|别做这个了|新任务|重新来|never ?mind)[，,。：:；; ]+(?:还是|改成|改为|你|就)?[，, ]*(?=\S{2,})", re.I)
+_ACK = re.compile(
+    r"^(?:(?:嗯|哦|啊|好|对|行|是|成|可以|没错|不错|没问题|知道|明白|谢谢你?|辛苦|真棒|棒|太好|很好|厉害|ok|okay|yes|yeah|thanks?(?: you)?|nice|good|great)(?:的|啊|吧|呀|了|啦|呢|嘛|哦)*[，,、。 ]*)+$", re.I)
+_OBJECTS = re.compile(r"[错不别改换等停]")
 
 
 def tidy(text: str) -> str:
@@ -49,6 +56,24 @@ def classify(text: str) -> tuple[str, str]:
     if m := _REPLACE.match(core):
         return "replace", core[m.end() :]
     return "correct", raw
+
+
+def says_nothing(text: str) -> bool:
+    """"好的", "谢谢", or a single syllable such as a cough is turned into: no reason to do anything differently."""
+    s = tidy(text)
+    return bool(_ACK.match(s)) or len(pinyin(s)) < 2
+
+
+def half_heard(text: str) -> bool:
+    """Too short to be a new wish, and not an objection either."""
+    s = tidy(text)
+    return len(pinyin(s)) <= 3 and not _OBJECTS.search(s)
+
+
+def says_again(text: str, goal: str) -> bool:
+    """Is this the goal once more, or a part of it? Only the very same sounds count: 四点 and 十点 are different wishes."""
+    a, b = pinyin(tidy(text)), pinyin(tidy(goal))
+    return len(a) >= 3 and any(b[i : i + len(a)] == a for i in range(len(b) - len(a) + 1))
 
 
 @dataclass(frozen=True)

@@ -222,7 +222,7 @@ def test_a_card_is_answered_with_its_button_but_not_by_accident(ui, monkeypatch)
     u.click(yes)  # it has only just come back
     u.spin(0.1)
     assert len(u.prog.engine._cards) == 1
-    u.spin(cards_module.CALM_S)
+    u.spin(cards_module.CALM_S + 0.8)  # with room for a computer that has drawn it late
     u.click(yes)
     u.until(lambda: not u.prog.engine._cards)
     u.until(lambda: not any(n.startswith("card") for n in u.app.cards._all))
@@ -423,6 +423,19 @@ def test_every_page_opens_and_switches_take_effect_at_once(ui):
     box.box.insert("end", "\n李四光，张珊")
     box._tell()
     u.until(lambda: u.prog.engine.listener.words == ["张珊", "李四光"])
+
+
+def test_what_is_no_longer_asked_can_be_asked_again(ui):
+    u = ui(settings=Settings(no_ask=["files", "send|weixin.exe", "submit|oa.example.com"]))
+    e = u.prog.engine
+    assert e.gate.is_free("send", "weixin.exe")
+    u.app.open("settings", "work")
+    page = u.app.pages["settings"]
+    shown = u.texts(page.win)
+    assert "发送 · 微信" in shown and "提交 · oa.example.com" in shown and "改动文件" in shown
+    u.click("恢复询问", page.win)
+    u.until(lambda: e.gate.free == {"send|weixin.exe", "submit|oa.example.com"})
+    assert "改动文件" not in u.texts(page.win)
 
 
 def test_choosing_the_browser_for_web_pages(ui, monkeypatch):

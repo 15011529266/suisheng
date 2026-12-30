@@ -10,7 +10,7 @@ import threading
 import time
 
 import pytest
-from fake_desktop import wechat
+from fake_desktop import Control, Window, wechat
 from test_desk import Kit, form
 from test_pilot import Model
 from test_skills import System
@@ -39,6 +39,18 @@ class Box:
     def unlock(self, sealed):
         who, _, text = sealed.partition(":")
         return text[::-1] if who == self.account else ""
+
+
+def test_plan_first_from_an_older_version_is_switched_off_once(tmp_path):
+    store = Store(tmp_path, Box())
+    (tmp_path / "suisheng.json").write_text('{"mode": "plan", "speed": 1.25}', "utf-8")
+    s = store.load()
+    assert (s.mode, s.speed) == ("drive", 1.25)
+    s.mode = "plan"  # chosen again: that is what the user wants
+    store.save(s)
+    assert store.load().mode == "plan"
+    (tmp_path / "suisheng.json").write_text('{"mode": "guide"}', "utf-8")
+    assert store.load().mode == "guide"
 
 
 def test_settings_survive_a_restart_and_the_key_is_never_readable(tmp_path):
@@ -547,6 +559,20 @@ def test_speaking_during_a_task_steers_it(program):
     assert p.ended("点预览再点保存，然后告诉我结果")[0] == "done"
     last = p.model.requests[-1]
     assert last.now.index("别点那个，换右边那个标签页") < last.now.index("【当前窗口】") and "点预览再点保存" in last.goal
+
+
+def test_a_misheard_answer_leaves_the_question_open(program):
+    p = program("click {发送}", 'done "好"', 'done "好"', windows=(Window(30, "表单", "form.exe", (100, 100, 900, 700), [Control("button", "发送", (200, 200, 300, 230), patterns={"invoke"})]),))
+    p.do(p.engine.toggle_mic)
+    p.do(p.engine.submit, "发出去")
+    p.wait("card")
+    p.say("棒球")
+    p.wait("notice", "没有听清。可以说“允许”，或者点按钮")
+    assert p.engine._cards and len(p.model.requests) == 1
+    p.say("以后都不问")
+    assert p.ended("发出去")[0] == "done" and p.kit.control("发送").silent == 1
+    assert p.engine.settings.no_ask == ["send|form.exe"] and p.engine.gate.is_free("send", "form.exe")
+    until(lambda: p.store.load().no_ask == ["send|form.exe"])
 
 
 def test_noise_during_a_task_lets_it_go_on(program):

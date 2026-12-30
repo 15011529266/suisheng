@@ -11,6 +11,7 @@ from PIL import Image
 from skydive_agent.actions.marks import Shot
 from skydive_agent.actions.step_parser import parse_steps
 from skydive_agent.agent.dialogue import Request, Turn
+from skydive_agent.agent.steering import half_heard, says_again, says_nothing
 from skydive_agent.agent.steering import SteeringQueue, classify
 from skydive_agent.safety.apps import AppRules, stricter
 from skydive_agent.safety.gate import Gate, Scene, Target, describe, sensitivity
@@ -39,6 +40,20 @@ def test_classify(text, kind):
 ])
 def test_follow_up_and_replacement(text, kind, payload):
     assert classify(text) == (kind, payload)
+
+
+@pytest.mark.parametrize("text, nothing, short", [
+    ("好的，谢谢", True, False), ("对对对", True, True), ("嗯好的", True, True), ("太", True, True), ("ok", True, True), ("太棒了", False, True), ("棒球", False, True),
+    ("换一个", False, False), ("不是他", False, False), ("错了", False, False), ("标题用红色", False, False), ("好的，把标题改成红色", False, False), ("行高调到二十", False, False),
+])
+def test_sounds_that_are_no_wish(text, nothing, short):
+    assert (says_nothing(text), half_heard(text)) == (nothing, short)
+
+
+def test_the_goal_once_more():
+    goal = "打开微信，给张三发消息说下午四点开会"
+    assert says_again("给张三发消息", goal) and says_again("给章三发消息。", goal) and says_again(goal, goal)
+    assert not says_again("给李四发消息", goal) and not says_again("说下午十点开会", goal) and not says_again("微信", goal) and not says_again("打开微信给李四", goal)
 
 
 def test_queue_is_thread_safe_and_ordered():
@@ -79,7 +94,9 @@ def ask(line: str, scene: Scene = NOTE, target: Target = Target("", "", True), l
 @pytest.mark.parametrize("line, scene, target, cat", [
     ("click @1", NOTE, Target("保存", "button"), ""),
     ("click @1", NOTE, Target("删除", "button"), "delete"),
-    ("click 10 20", NOTE, Target(known=False), "unknown"),
+    ('click 10 20 "设置图标"', NOTE, Target(known=False), ""),
+    ('click 10 20 "发送"', NOTE, Target(known=False), "send"),
+    ('click 10 20 "立即支付"', NOTE, Target(known=False), "pay"),
     ("click @1", CHAT, Target("发送(S)", "button"), "send"),
     ("press enter", CHAT, Target(), "send"),
     ("press shift+enter", CHAT, Target(), ""),
@@ -119,16 +136,50 @@ def test_levels():
 
 
 def test_remembering_never_covers_payments():
-    g = Gate()
+    g = Gate("every")
     click = parse_steps("click 1 2")[0]
-    assert g.decide(click, Target(known=False), NOTE).rememberable
-    g.remember("unknown", NOTE)
-    assert g.decide(click, Target(known=False), NOTE).allowed
-    assert not g.decide(click, Target(known=False), CHAT).allowed  # another program
+    assert g.decide(click, Target("保存", "button"), NOTE).rememberable
+    g.remember("step", NOTE)
+    assert g.decide(click, Target("保存", "button"), NOTE).allowed
+    assert not g.decide(click, Target("保存", "button"), CHAT).allowed  # another program
     g.remember("pay", NOTE)
     assert not g.decide(click, Target("付款", "button"), NOTE).allowed
     g.new_task()
-    assert not g.decide(click, Target(known=False), NOTE).allowed
+    assert not g.decide(click, Target("保存", "button"), NOTE).allowed
+
+
+def test_a_place_without_a_name_goes_back_to_the_model():
+    """Nobody is asked about it. With a name, the name decides."""
+    d = ask("click 10 20", target=Target(known=False))
+    assert d.verdict == "deny" and "名字" in d.reason
+    assert ask("click 10 20", target=Target(known=False), level="never").allowed
+    assert ask('click 10 20 "图标"', target=Target(known=False), level="every").category == "step"
+
+
+def test_do_not_ask_again_holds_for_one_program_or_site():
+    g, enter, click = Gate(), parse_steps("press enter")[0], parse_steps("click @1")[0]
+    first = g.decide(enter, Target(), CHAT)
+    assert first.lasting and first.place == "weixin.exe"
+    g.set_free(first.category, first.place)
+    assert g.decide(enter, Target(), CHAT).allowed and g.free == {"send|weixin.exe"}
+    g.new_task()
+    assert g.decide(enter, Target(), CHAT).allowed
+    assert not g.decide(enter, Target(), Scene("qq.exe", "QQ", focus=Target("", "edit"), peer="张三", typed="你好")).allowed
+    g.level = "every"
+    assert not g.decide(enter, Target(), CHAT).allowed
+    g.level, send = "smart", Target("发送", "button")
+    a, b, blind = (Scene("chrome.exe", "x", url=u) for u in ("https://a.com/1", "https://b.com/1", ""))
+    g.set_free("send", g.decide(click, send, a).place)
+    assert g.decide(click, send, a).allowed and not g.decide(click, send, b).allowed
+    assert not g.decide(click, send, blind).lasting  # which site would it be for?
+
+
+@pytest.mark.parametrize("name", ["付款", "删除", "安装", "退出登录"])
+def test_what_is_never_waved_through(name):
+    g = Gate()
+    d = g.decide(parse_steps("click @1")[0], Target(name, "button"), NOTE)
+    g.set_free(d.category, "notepad.exe")
+    assert d.verdict == "ask" and not d.lasting and not g.free
 
 
 @pytest.mark.parametrize("line", ["click @1", 'type "x"', "press enter", 'run_shell "dir"', 'open_app "微信"', "scroll down 1", "drag 1 1 2 2", 'tool files.move {"a":1}', 'fill @1 "x"'])
@@ -152,9 +203,9 @@ def test_describe():
 
 # ------------------------------------------------------------------ apps
 @pytest.mark.parametrize("exe, title, url, kind, mode", [
-    ("notepad.exe", "密码.txt - 记事本", "", "normal", "drive"), ("weixin.exe", "微信", "", "chat", "plan"), ("keepassxc.exe", "x", "", "vault", "guide"),
+    ("notepad.exe", "密码.txt - 记事本", "", "normal", "drive"), ("weixin.exe", "微信", "", "chat", "drive"), ("keepassxc.exe", "x", "", "vault", "guide"),
     ("chrome.exe", "个人网上银行", "", "bank", "guide"), ("chrome.exe", "首页", "https://my.icbc.com.cn/login", "bank", "guide"),
-    ("chrome.exe", "首页", "https://notaicbc.com.cn.evil.com", "normal", "drive"), ("msedge.exe", "WhatsApp", "web.whatsapp.com", "chat", "plan"),
+    ("chrome.exe", "首页", "https://notaicbc.com.cn.evil.com", "normal", "drive"), ("msedge.exe", "WhatsApp", "web.whatsapp.com", "chat", "drive"),
     ("chrome.exe", "OA", "http://oa.corp.local/x", "intranet", "guide"), ("chrome.exe", "工资单 - 人事", "", "intranet", "guide"), ("foo.exe", "x", "", "blocked", "drive"),
 ])
 def test_app_kinds(exe, title, url, kind, mode):

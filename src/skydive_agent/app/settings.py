@@ -123,6 +123,7 @@ class VendorChoice:
 
 @dataclass
 class Settings:
+    version: int = 2  # of this file
     # model
     vendor: str = ""  # "" until the user has chosen one
     vendors: dict[str, VendorChoice] = field(default_factory=dict)
@@ -131,6 +132,7 @@ class Settings:
     # working
     mode: str = "drive"
     confirm: str = "smart"
+    no_ask: list[str] = field(default_factory=list)  # what the user has said "do not ask again" to, see Gate.key
     plan_apps: list[str] = field(default_factory=list)
     intranet: list[str] = field(default_factory=list)
     trusted: list[str] = field(default_factory=list)
@@ -262,6 +264,9 @@ class Store:
         for name, allowed in (("mode", MODES), ("confirm", LEVELS), ("hotkey", HOTKEYS), ("listen", LISTEN), ("use", USES), ("web", WEB)):
             if getattr(s, name) not in allowed:
                 setattr(s, name, getattr(Settings(), name))
+        if "version" not in raw and s.mode == "plan":
+            s.mode = "drive"  # until 0.2.1 chat programs needed a plan; the user wants things done at once
+        s.version = Settings.version
         if s.vendor not in VENDORS:
             s.vendor = ""
         s.speed = max(0.5, min(2.0, s.speed))

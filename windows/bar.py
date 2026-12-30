@@ -15,7 +15,7 @@ else:
     import look as lk
 
 WIDTH = 540
-MODES = (("drive", "接管", "直接操作，发送、付款、删除之前会先问你"), ("plan", "先看计划", "先列出每一步，你同意才动手"), ("guide", "画圈引导", "只圈出该点哪里，由你自己点"))
+MODES = (("drive", "接管", "直接操作，发送、付款、删除之前会先问你"), ("plan", "先看计划", "先列出每一步，你同意后就一直做完"), ("guide", "画圈引导", "只圈出该点哪里，由你自己点"))
 _WORDS = {"working": "正在做", "looking": "正在看屏幕", "thinking": "正在想下一步", "acting": "正在操作", "waiting": "等一下", "asking": "等你回答", "your_turn": "请你来点",
           "paused": "已暂停", "taken": "你接管了鼠标", "dictating": "正在听写"}
 _BUSY = ("working", "looking", "thinking", "acting", "waiting")

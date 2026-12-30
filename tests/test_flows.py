@@ -302,12 +302,12 @@ def test_plan_mode_shows_all_of_it_once(tmp_path):
     assert b.say("运行导出日报")[0] == "stopped" and b.control("保存").silent == 1
 
 
-def test_a_chat_is_shown_first_and_sending_is_confirmed(tmp_path):
-    b = Bench(tmp_path, wechat(), answers=["yes", "yes"])
+def test_sending_in_a_chat_is_confirmed(tmp_path):
+    b = Bench(tmp_path, wechat(), answers=["yes"])
     chat = Place("weixin.exe", "微信", "TestWindow")
     b.keep(Act("fill", "日报发了", chat, Thing("edit", "输入")), Act("press", place=chat, what=Thing("edit", "输入"), keys=("enter",)))
     assert b.say("运行导出日报")[0] == "done"
-    assert [x.kind for x in b.ui.cards] == ["plan", "confirm"] and b.ui.cards[1].title == "要发送吗？" and b.d.win(20).sent == ["日报发了"]
+    assert [(x.kind, x.title) for x in b.ui.cards] == [("confirm", "要发送吗？")] and b.d.win(20).sent == ["日报发了"]
 
 
 def test_guide_mode_only_points(tmp_path):

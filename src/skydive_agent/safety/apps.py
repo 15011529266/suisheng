@@ -7,7 +7,6 @@ from urllib.parse import urlsplit
 
 CHAT_EXES = {"wechat.exe", "weixin.exe", "wechatappex.exe", "qq.exe", "tim.exe", "wxwork.exe", "dingtalk.exe", "feishu.exe", "lark.exe",
              "ms-teams.exe", "teams.exe", "slack.exe", "telegram.exe", "discord.exe", "whatsapp.exe", "skype.exe", "line.exe"}
-PLAN_EXES = {"wechat.exe", "weixin.exe", "wechatappex.exe", "qq.exe", "tim.exe", "wxwork.exe", "dingtalk.exe", "feishu.exe", "lark.exe"}
 BROWSER_EXES = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "360se.exe", "360chrome.exe",
                 "360chromex.exe", "qqbrowser.exe", "sogouexplorer.exe", "iexplore.exe", "liebao.exe", "maxthon.exe", "arc.exe"}
 MAIL_EXES = {"outlook.exe", "olk.exe", "foxmail.exe", "thunderbird.exe", "hxoutlook.exe", "mailmaster.exe"}
@@ -49,7 +48,7 @@ class AppRules:
 
     blocked: list[str] = field(default_factory=list)  # never shown to a cloud model
     intranet: list[str] = field(default_factory=list)  # guide mode, local model only
-    plan: list[str] = field(default_factory=list)  # plan first
+    plan: list[str] = field(default_factory=list)  # plan first; nothing does by itself
     trusted: list[str] = field(default_factory=list)  # the user lifted the built-in rule for these
 
     @staticmethod
@@ -92,7 +91,7 @@ class AppRules:
             return "guide"
         if not url_known and (exe or "").lower() in BROWSER_EXES and any("." in e and not e.strip().lower().endswith(".exe") for e in self.intranet):
             return "guide"  # might be one of the internal sites, the address is not readable
-        if (exe or "").lower() in PLAN_EXES or kind == "chat" or self._hit(self.plan, (exe or "").lower(), title, host_of(url)):
+        if self._hit(self.plan, (exe or "").lower(), title, host_of(url)):
             return "plan"
         return "drive"
 

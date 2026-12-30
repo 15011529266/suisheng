@@ -48,7 +48,7 @@ from typing import Any
 
 from ..actions.desk import Desk
 from ..agent.pilot import Card, Pilot, PilotSettings, PilotUI
-from ..agent.steering import Instruction, classify, tidy
+from ..agent.steering import Instruction, classify, half_heard, tidy
 from ..config import ASRConfig
 from ..llm.catalog import VENDORS, ModelSettings, create_model
 from ..llm.chatgpt import Account, pick
@@ -76,6 +76,7 @@ from .voice import Listener, MicError, Microphone
 
 HOLD_S = 0.35  # a key held longer than this is "hold to talk"
 IDLE_MS = 8000  # with nothing said for this long the microphone is released
+LANGUAGE = "zh"  # left to itself the recognizer takes short or noisy words for Japanese or Korean; English and Cantonese still work
 NO_MODEL = "还没有选择模型。打开设置，选一个并填好 key"
 SEARCH = ("百度", "必应", "谷歌", "搜狗", "360搜索")
 
@@ -212,7 +213,7 @@ class Engine(PilotUI):
         self.desk = parts.desk
         self.skills = Skills(self.desk, system=parts.system, board=parts.board, settings=s.skills(), data_dir=self.store.folder,
                              outside=Outside(self.store.folder / "mcp", self.store.box, changed=lambda: self.emit("outside")))
-        self.gate = Gate(s.confirm, self.shield.rules)
+        self.gate = Gate(s.confirm, self.shield.rules, free=set(s.no_ask))
         self.pilot = Pilot(self.desk, self, self._quick, strong=self._strong, gate=self.gate, skills=self.skills, settings=PilotSettings(s.mode, token_limit=s.token_limit),
                            crew=lambda: self._crew)
         self.pilot.has_model = lambda: self._models is not None
@@ -453,7 +454,7 @@ class Engine(PilotUI):
         s = self.settings
         self.shield.settings = s.privacy()
         self.shield.rules = self.gate.rules = s.rules()
-        self.gate.level = s.confirm
+        self.gate.level, self.gate.free = s.confirm, set(s.no_ask)
         self.pilot.settings = replace(self.pilot.settings, mode=s.mode, token_limit=s.token_limit)
         self.skills.settings, self.skills.files.allowed = s.skills(), list(s.folders)
         self.skills.web.use(s.web)
@@ -495,7 +496,7 @@ class Engine(PilotUI):
         if not text:
             self.pilot.hold(False)
             return
-        if self._cards and self._answered(text):
+        if self._cards and (self._answered(text) or (source == "voice" and self._not_caught(text))):
             self.pilot.hold(False)
             return
         if not self.pilot.dictating and await self._to_the_program(text):
@@ -544,7 +545,7 @@ class Engine(PilotUI):
         """Which button do these words mean? None: they are not an answer."""
         s = tidy(text)
         for option, label in card.options:
-            if s and (s.lower() == label.lower() or (len(s) >= 2 and alike(label, s) >= 0.9)):
+            if s and (s.lower() == label.lower() or (len(s) >= 2 and alike(label, s) >= 0.9) or ("，" in label and len(s) >= 4 and alike(label.partition("，")[2], s) >= 0.9)):
                 return option
         if _NO.match(s):
             return next((o for o, _ in card.options if o == "no"), None)
@@ -564,6 +565,14 @@ class Engine(PilotUI):
             self.emit("notice", "这一步要用鼠标点按钮才算数", "info")
         else:
             self.answer(cid, option)
+        return True
+
+    def _not_caught(self, text: str) -> bool:
+        """A card is open and a few syllables came in that are no answer. The question stays; it is not taken for a new wish."""
+        if classify(text)[0] != "correct" or not half_heard(text):
+            return False
+        card, _answer = next(reversed(self._cards.values()))
+        self.emit("notice", "没有听清，请点按钮" if card.button_only else f"没有听清。可以说“{card.options[0][1]}”，或者点按钮", "info")
         return True
 
     def answer(self, cid: int, option: str) -> None:
@@ -887,7 +896,7 @@ class Engine(PilotUI):
             return
         from ..audio.asr import LocalSenseVoiceASR
 
-        self._recognizer = asr = LocalSenseVoiceASR(ASRConfig(local_profile=self.settings.recognizer))
+        self._recognizer = asr = LocalSenseVoiceASR(ASRConfig(local_profile=self.settings.recognizer, language=LANGUAGE))
         try:
             await asr.prewarm()
         except Exception as exc:  # noqa: BLE001 - file missing, download failed, library missing

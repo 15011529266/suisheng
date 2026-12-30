@@ -22,17 +22,25 @@ if __package__:
 else:
     import look as lk
 
+from skydive_agent.actions.desk import APP_NAMES
 from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, USES, WEB, Settings, VendorChoice
 from skydive_agent.llm.catalog import VENDORS, ModelSettings
 from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
+from skydive_agent.safety.gate import LASTING
 from skydive_agent.skills.outside import ConfigError, host_of, read_config
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 TABS = (("model", "模型"), ("voice", "语音"), ("work", "操作"), ("outside", "工具"), ("privacy", "隐私"), ("about", "关于"))
 SHORT = {"qwen": "通义千问", "doubao": "豆包", "deepseek": "DeepSeek", "kimi": "Kimi", "claude": "Claude", "chatgpt": "ChatGPT", "openai": "OpenAI", "ollama": "本地模型", "custom": "其他接口"}
 LIMITS = (("0", "不限"), ("50000", "5 万"), ("100000", "10 万"), ("200000", "20 万"), ("500000", "50 万"))
 NOTICE = next((p for p in (Path(__file__).resolve().parent.parent / n for n in ("NOTICE.txt", "NOTICE")) if p.is_file()), Path("NOTICE"))
 OLLAMA_PAGE = "https://ollama.com/download/windows"
+
+
+def free_name(key: str) -> str:
+    """"send|weixin.exe" as the user reads it."""
+    category, _, place = key.partition("|")
+    return " · ".join(x for x in (LASTING.get(category, category), APP_NAMES.get(place, place.removesuffix(".exe"))) if x)
 
 
 class Page:
@@ -407,10 +415,17 @@ class SettingsPage(Page):
         look, s = self.look, self.s
         panel = self.section("怎么操作")
         look.segmented(self.row(panel, "模式", "也可以在悬浮条上切换，或直接说“切到引导模式”"), list(MODES.items()), s.mode, lambda v: (self.put(mode=v), self.draw())).pack()
-        look.segmented(self.row(panel, "先问再做", "智能：发送、付款、删除、提交这类先问你。付款、删除和系统命令在哪一档都会问"), list(LEVELS.items()), s.confirm, lambda v: (self.put(confirm=v), self.draw())).pack()
+        look.segmented(self.row(panel, "先问再做", "智能：发送、提交、付款、删除之前问一次。不问：只剩付款、删除和系统命令会问"), list(LEVELS.items()), s.confirm, lambda v: (self.put(confirm=v), self.draw())).pack()
+        if s.no_ask:
+            place = self.row(panel, "已经不再问的", "在卡片上选过“以后都不问”", below=True)
+            for key in s.no_ask:
+                line = look.frame(place)
+                line.pack(fill="x")
+                look.label(line, look.fit(free_name(key), look.sp(480)), 13, "soft").pack(side="left")
+                look.button(line, "恢复询问", lambda key=key: (self.put(no_ask=[x for x in s.no_ask if x != key]), self.draw()), "link", size=12, height=26).pack(side="right")
         panel = self.section("按软件和网站区分")
         for name, title, more, hint in (
-            ("plan_apps", "先看计划", "微信、QQ、钉钉、飞书已经包括在内", "写软件名或窗口标题里的字，每行一个"),
+            ("plan_apps", "先看计划", "只有写在这里的才先列计划，别的都直接做", "写软件名或窗口标题里的字，每行一个"),
             ("intranet", "只画圈引导", "网银和支付网站已经包括在内。公司内网请填网址或软件名", "例如：oa.example.com"),
             ("trusted", "放宽", "这里的软件和网站不再自动变严", "例如：测试系统")):
             lk.TextBox(look, self.row(panel, title, more, below=True), getattr(s, name), lambda v, n=name: self.put(**{n: v}), width=580, rows=2, hint=hint).pack(anchor="w")

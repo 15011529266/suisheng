@@ -54,6 +54,7 @@ _CHANGES = ("move", "copy", "rename", "mkdir", "trash")
 _CLIP_WORDS = re.compile(r"剪贴板|剪切板|复制|拷贝|粘贴|clipboard|copied|paste", re.I)
 _WINDOW_OPS = {"min": "最小化", "max": "最大化", "restore": "还原", "left": "放到左边", "right": "放到右边", "desktop": "显示桌面", "close": "关闭", "switch": "切换窗口"}
 _MEDIA = {"next": "nexttrack", "prev": "prevtrack", "previous": "prevtrack", "play": "playpause", "pause": "playpause", "stop": "playpause"}
+_WECHAT = ("weixin.exe", "wechat.exe")
 _GROUPS = ("最常使用", "联系人", "群聊", "功能", "公众号", "服务号", "小程序", "聊天记录", "搜索网络结果", "搜一搜")
 
 TOOL_HELP = """tool files {"in":"下载"}                列出文件夹。可加 "match":"*.pdf|*.docx"
@@ -562,9 +563,12 @@ class Skills:
         who, what = i.arg, i.more
         if pilot.settings.mode == "guide":
             return (await pilot.allow(self._goal)) or self._done()
-        pick = await pilot.choose(Card("confirm", f"用微信发给“{who}”？", what, options=(("yes", "发送"), ("no", "取消")), timeout_s=120))
-        if pick != "yes":
-            return self._done("没有发送", "stopped")
+        if pilot.gate.level != "never" and not any(pilot.gate.is_free("send", exe) for exe in _WECHAT):
+            pick = await pilot.choose(Card("confirm", f"用微信发给“{who}”？", what, options=(("yes", "发送"), ("free", "发送，以后都不问"), ("no", "取消")), timeout_s=120))
+            if pick not in ("yes", "free"):
+                return self._done("没有发送", "stopped")
+            if pick == "free":
+                pilot.no_more_questions("send", *_WECHAT)
         res = await pilot.launch("open_app", "微信")
         if not res.ok:
             return self._done(res.note, "failed")
