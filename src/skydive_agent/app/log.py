@@ -1,6 +1,7 @@
 """The log file: everything the program prints, without card numbers and without keys."""
 from __future__ import annotations
 
+import faulthandler
 import io
 import os
 import re
@@ -63,6 +64,19 @@ def start(folder: Path) -> Path:
     path = folder / "logs" / "suisheng.log"
     try:
         sys.stdout = sys.stderr = LogFile(path)
+        _watch(path.with_name("crash.log"))
     except OSError:
         pass  # without a log the program still works
     return path
+
+
+_crash_file: io.TextIOWrapper | None = None
+
+
+def _watch(path: Path) -> None:
+    """If a library brings the whole program down, this file says where it happened."""
+    global _crash_file
+    if path.exists() and path.stat().st_size > 200_000:
+        path.unlink()
+    _crash_file = path.open("a", encoding="utf-8")
+    faulthandler.enable(_crash_file)

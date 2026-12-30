@@ -171,7 +171,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "tip_activity": "最近任务与退出",
         "tip_settings": "设置",
         # Cards & drawers
-        "card_reply_kicker": "SuiSheng",
+        "card_reply_kicker": "随声",
         "card_voice_kicker": "实时语音",
         "btn_restart_admin": "以管理员身份重启",
         "drawer_api_title": "API 与模型",

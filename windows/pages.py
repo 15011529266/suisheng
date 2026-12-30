@@ -30,7 +30,7 @@ VERSION = "0.1.0"
 TABS = (("model", "模型"), ("voice", "语音"), ("work", "操作"), ("privacy", "隐私"), ("about", "关于"))
 SHORT = {"qwen": "通义千问", "doubao": "豆包", "deepseek": "DeepSeek", "kimi": "Kimi", "claude": "Claude", "openai": "OpenAI", "ollama": "本地模型", "custom": "其他接口"}
 LIMITS = (("0", "不限"), ("50000", "5 万"), ("100000", "10 万"), ("200000", "20 万"), ("500000", "50 万"))
-NOTICE = Path(__file__).resolve().parent.parent / "NOTICE"
+NOTICE = next((p for p in (Path(__file__).resolve().parent.parent / n for n in ("NOTICE.txt", "NOTICE")) if p.is_file()), Path("NOTICE"))
 OLLAMA_PAGE = "https://ollama.com/download/windows"
 
 
@@ -392,7 +392,7 @@ class SettingsPage(Page):
         head = look.frame(self.inner)
         head.pack(fill="x", pady=(sp(18), 0), padx=sp(4))
         logo = tk.Label(head, bg=head["bg"], bd=0)
-        look.show(logo, look.photo(("logo", sp(48), head["bg"]), lambda: lk.ui_theme.load_brand_logo(sp(48), bg_hex=head["bg"])))
+        look.show(logo, look.logo(48))
         logo.pack(side="left", padx=(0, sp(14)))
         words = look.frame(head)
         words.pack(side="left")

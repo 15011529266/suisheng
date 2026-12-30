@@ -1,6 +1,9 @@
 """When is the screen settled? Checked with synthetic pictures and a simulated clock."""
 from __future__ import annotations
 
+import os
+import time
+
 import numpy as np
 import pytest
 
@@ -128,3 +131,62 @@ def test_luma_is_the_real_brightness():
     img = np.zeros((1, 4, 4), np.uint8)
     img[0, :, :3] = [(255, 255, 255), (0, 128, 0), (0, 127, 0), (10, 200, 30)]
     assert luma(img, 1).tolist() == [[255, 64, 63, 110]]
+
+
+# --------------------------------------------------------------------------- drivers that end the whole program
+def test_a_capture_that_ended_the_program_is_skipped_next_time(tmp_path, monkeypatch):
+    from skydive_agent.actions import screen_feed as sf
+
+    made: list[str] = []
+
+    class Camera:
+        def __init__(self, backend: str) -> None:
+            made.append(backend)
+            assert (tmp_path / f"capture-{backend}.trying").exists(), "the note comes before the risk"
+            if backend == "dxgi":
+                raise KeyboardInterrupt  # stands for a crash: nothing below runs normally
+
+        def grab(self, rect):
+            return None
+
+    class Gdi:
+        def grab(self, rect):
+            return np.zeros((rect[3] - rect[1], rect[2] - rect[0], 4), np.uint8)
+
+    monkeypatch.setattr(sf.sys, "platform", "win32")
+    monkeypatch.setattr(sf, "Gdi", Gdi)
+    monkeypatch.setattr(sf, "Dxgi", Camera)
+    with pytest.raises(KeyboardInterrupt):
+        sf.Grabber(notes=tmp_path).warm_up()
+    (tmp_path / "capture-dxgi.trying").write_text("")  # a real crash leaves it behind
+    made.clear()
+    assert sf.Grabber(notes=tmp_path).warm_up() == "winrt"
+    assert made == ["winrt"]
+    assert not (tmp_path / "capture-winrt.trying").exists()
+
+    old = time.time() - 8 * 86400
+    os.utime(tmp_path / "capture-dxgi.trying", (old, old))
+    made.clear()
+    with pytest.raises(KeyboardInterrupt):
+        sf.Grabber(notes=tmp_path).warm_up()
+    assert made == ["dxgi"], "after a week it gets another chance"
+
+
+def test_an_ordinary_failure_leaves_no_note(tmp_path, monkeypatch):
+    from skydive_agent.actions import screen_feed as sf
+
+    class Camera:
+        def __init__(self, backend: str) -> None:
+            if backend == "dxgi":
+                raise OSError("not on this laptop")
+
+        def grab(self, rect):
+            raise OSError("no picture")
+
+    monkeypatch.setattr(sf.sys, "platform", "win32")
+    monkeypatch.setattr(sf, "Gdi", lambda: object())
+    monkeypatch.setattr(sf, "Dxgi", Camera)
+    g = sf.Grabber(notes=tmp_path)
+    assert g.warm_up() == "gdi"
+    assert g._fast is None  # noqa: SLF001 - a camera that gave no picture is not kept
+    assert not list(tmp_path.iterdir())

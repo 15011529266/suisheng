@@ -1,0 +1,2 @@
+# Only the finished package needs these: a fresh Windows has no C++ runtime.
+msvc-runtime

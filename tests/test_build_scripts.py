@@ -1,7 +1,12 @@
 """Regression checks for the Windows build / install scripts."""
 from __future__ import annotations
 
+import re
+import sys
+import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "windows"))
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -34,9 +39,45 @@ def test_install_windows_bat_checks_python_version_and_venv_creation():
     assert 'if not exist ".venv\\Scripts\\python.exe"' in bat
 
 
-def test_package_windows_sh_preflights_toolchain():
-    sh = _text("windows/package_windows.sh")
-    preflight = sh[: sh.index("STAGE=")]
-    assert "for tool in rsync zip unzip curl go" in preflight
-    assert 'command -v "$tool"' in preflight
-    assert ".venv/bin/python" in preflight
+def test_every_download_of_the_package_is_pinned():
+    import package
+
+    for name, (url, digest) in package.FILES.items():
+        assert url.startswith("https://"), name
+        assert len(digest) == 64, name
+    lines = [ln for ln in _text("windows/requirements.txt").splitlines() if re.match(r"[a-z]", ln)]
+    assert len(lines) > 40
+    for ln in lines:
+        assert "==" in ln and ln.endswith("\\"), f"no hash: {ln}"
+    # what pyproject asks for on Windows has to be in the pinned list
+    pinned = {re.split(r"==", ln)[0].replace("_", "-").lower() for ln in lines}
+    wanted = tomllib.loads(_text("pyproject.toml"))["project"]
+    for dep in [*wanted["dependencies"], *wanted["optional-dependencies"]["windows"]]:
+        if "darwin" not in dep:
+            assert re.match(r"[A-Za-z0-9._-]+", dep)[0].replace("_", "-").replace(".", "-").lower() in pinned, dep
+
+
+def test_the_package_holds_every_window_module_that_is_imported():
+    import package
+
+    source = Path(package.__file__).read_text("utf-8")
+    copied = set(re.search(r'for name in \(("suisheng".*?)\):', source)[1].replace('"', "").replace(" ", "").split(","))
+    here = {p.stem for p in (REPO_ROOT / "windows").glob("*.py")}
+    todo, seen = ["suisheng"], set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for m in re.finditer(r"^\s*(?:import|from \.? ?import|from) (\w+)", _text(f"windows/{name}.py"), re.M):
+            if m[1] in here:
+                todo.append(m[1])
+    assert seen == copied
+
+
+def test_the_installer_removes_only_what_it_brought():
+    nsi = _text("windows/installer.nsi")
+    assert 'RMDir /r "$INSTDIR"' not in nsi, "the user may have chosen a folder with other files in it"
+    assert "RequestExecutionLevel user" in nsi
+    # the question about settings and history: "no" is the answer when nobody is asked
+    assert "/SD IDNO" in nsi

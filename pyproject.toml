@@ -32,8 +32,12 @@ dev = ["pytest>=8.0"]
 # Everything the Windows client needs beyond the shared runtime.
 windows = [
     "comtypes>=1.4.11; sys_platform == 'win32'",
-    "dxcam>=0.3.0; sys_platform == 'win32'",
+    "dxcam[winrt]>=0.3.0; sys_platform == 'win32'",
     "mss>=10.0",
+    "psutil>=6.0",
+    "pycaw>=20251023; sys_platform == 'win32'",
+    "pywin32>=308; sys_platform == 'win32'",
+    "screen-brightness-control>=0.24; sys_platform == 'win32'",
     "winrt-runtime>=4.0; sys_platform == 'win32'",
     "winrt-Windows.Foundation; sys_platform == 'win32'",
     "winrt-Windows.Foundation.Collections; sys_platform == 'win32'",

@@ -490,41 +490,22 @@ def _inspect_pe64(raw: bytes) -> dict[str, int]:
     }
 
 
-def test_compiled_windows_exe_pe64_headers_and_zero_secrets():
+def test_built_package_is_complete_and_holds_no_secrets():
+    """Looks at dist/SuiSheng after `python windows/package.py`."""
     import pytest
 
-    setup_exe = REPO_ROOT / "dist" / "SuiSheng-Setup.exe"
-    win_zip = REPO_ROOT / "dist" / "SuiSheng-Windows-x64.zip"
-    if not setup_exe.is_file() or not win_zip.is_file():
-        pytest.skip("Prebuilt dist/ Windows installers not present in clean CI checkout")
-
-    setup_bytes = setup_exe.read_bytes()
-    setup_pe = _inspect_pe64(setup_bytes)
-    assert setup_pe["machine"] == 0x8664, "Setup.exe must be x86-64 (0x8664)"
-    assert setup_pe["magic"] == 0x20B, "Setup.exe must be 64-bit PE32+ (0x20B)"
-    assert setup_pe["subsystem"] == 3, "Setup.exe should use console subsystem (3) for install progress"
-    env_local = REPO_ROOT / ".env.local"
-    if env_local.is_file():
-        for raw_ln in env_local.read_text(encoding="utf-8").splitlines():
-            if "TOKEN=" in raw_ln or "KEY=" in raw_ln:
-                secret_val = raw_ln.split("=", 1)[1].strip().strip('"').strip("'")
-                if len(secret_val) >= 8:
-                    assert secret_val.encode() not in setup_bytes, "Local secret leaked into Setup.exe!"
-
-    with zipfile.ZipFile(win_zip, "r") as zf:
-        names = set(zf.namelist())
-        assert "SuiSheng-Windows/SuiSheng.exe" in names
-        assert "SuiSheng-Windows/windows/miniskydive_win.py" in names
-        assert "SuiSheng-Windows/assets/SuiSheng.ico" in names
-        assert "SuiSheng-Windows/models/silero_vad.onnx" in names
-        for n in names:
-            assert not n.endswith(".env.local"), f"Secret file leaked into zip: {n}"
-
-        launcher_bytes = zf.read("SuiSheng-Windows/SuiSheng.exe")
-        launcher_pe = _inspect_pe64(launcher_bytes)
-        assert launcher_pe["machine"] == 0x8664
-        assert launcher_pe["magic"] == 0x20B
-        assert launcher_pe["subsystem"] == 2, "SuiSheng.exe MUST be WINDOWS_GUI subsystem (2) so no black console flashes!"
+    built = REPO_ROOT / "dist" / "SuiSheng"
+    if not (built / "SuiSheng.exe").is_file():
+        pytest.skip("no package in dist/")
+    exe = _inspect_pe64((built / "SuiSheng.exe").read_bytes())
+    assert (exe["machine"], exe["magic"]) == (0x8664, 0x20B)
+    assert exe["subsystem"] == 2, "SuiSheng.exe MUST be WINDOWS_GUI subsystem (2) so no black console flashes!"
+    for need in ("python/pythonw.exe", "python/msvcp140.dll", "python/msvcp140_1.dll", "python/vcomp140.dll", "windows/suisheng.py", "src/skydive_agent/app/engine.py",
+                 "models/silero_vad.onnx", "models/sensevoice/model.int8.onnx", "models/sensevoice/tokens.txt", "assets/SuiSheng.ico", "LICENSE.txt", "NOTICE.txt", "licenses/SenseVoice-Small.txt"):
+        assert (built / need).stat().st_size > 0, need
+    names = [p.name.lower() for p in built.rglob("*")]
+    assert not {".env", ".env.local", "suisheng.json"} & set(names)
+    assert not [n for n in names if n.endswith((".log", ".vbs"))]
 
 
 class _FakeWin32Env:

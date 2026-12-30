@@ -7,9 +7,18 @@ Copyright 2026 the SuiSheng authors
   按 Apache License 2.0 授权，许可证全文见 LICENSE。
 
 主要改动：
-  - 改名为随声（SuiSheng），使用独立的安装目录、设置目录和端口。
+  - 改名为随声（SuiSheng），使用独立的安装目录和设置目录。
   - 去掉 macOS、Android、SkyDive-Arena 和插件目录，只维护 Windows 版。
   - 新增和改动的功能见 README.md 和提交历史。
+
+安装包里还带有这些开源项目，许可证在各自的文件夹里：
+  - SenseVoice-Small 语音识别模型，作者 FunAudioLLM / 阿里巴巴（https://github.com/FunAudioLLM/SenseVoice），
+    ONNX 版本由 k2-fsa/sherpa-onnx 转换。许可证：licenses/SenseVoice-Small.txt
+  - Silero VAD（https://github.com/snakers4/silero-vad，MIT）。许可证：licenses/Silero-VAD.txt
+  - Python 3.12（python/LICENSE.txt）
+  - Python 软件包：python/Lib/site-packages 下各个 .dist-info 文件夹里的许可证文件，
+    包括 sherpa-onnx、onnxruntime、NumPy、Pillow、comtypes、dxcam、pywin32、pypinyin、anthropic 等
+  - Microsoft Visual C++ 运行库（微软允许随软件一起分发）
 
 This product is a modified version of MiniSkydive, licensed under the Apache License,
 Version 2.0. See LICENSE for the full text.

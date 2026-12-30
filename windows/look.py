@@ -8,6 +8,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from ctypes import wintypes
 from functools import lru_cache
+from pathlib import Path
 from tkinter import font as tkfont
 from typing import Any
 
@@ -383,6 +384,11 @@ class Look:
         inner.view = canvas  # type: ignore[attr-defined]
         return inner
 
+    def logo(self, size: int) -> ImageTk.PhotoImage:
+        file = Path(__file__).resolve().parent.parent / "assets" / "SuiSheng.png"
+        n = self.sp(size)
+        return self.photo(("logo", n), lambda: Image.open(file).convert("RGBA").resize((n, n), Image.Resampling.LANCZOS))
+
     # -- windows
     def popup(self, *, through: bool = False, hidden: bool = True) -> tk.Toplevel:
         """A borderless window above all others that never takes the keyboard away from the user's program."""
@@ -403,7 +409,7 @@ class Look:
         win.title(title)
         win.geometry(f"{w}x{h}+{(left + right - w) // 2}+{(top + bottom - h) // 2}")
         win.minsize(w, min(h, self.sp(420)))
-        win.logo = ImageTk.PhotoImage(ui_theme.load_brand_logo(self.sp(32)), master=self.root)  # type: ignore[attr-defined]
+        win.logo = self.logo(32)  # type: ignore[attr-defined]
         win.iconphoto(False, win.logo)  # type: ignore[attr-defined]
         win.update_idletasks()
         dress(win, quiet=False, dark=self.dark)

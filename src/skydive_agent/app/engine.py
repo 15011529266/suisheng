@@ -118,7 +118,7 @@ def windows_parts(engine: Engine, shield: Shield) -> Parts:
         return ok, "" if ok else "这个窗口是用管理员身份运行的，Windows 不允许普通软件操作它。可以在设置里用管理员身份重启随声"
 
     board = WinClipboard()
-    desk = Desk(Win32(), Grabber(), Locator(), Reader(), shield, board=board, own_windows=lambda: engine.windows, on_event=engine.desk_event, uipi=allowed)
+    desk = Desk(Win32(), Grabber(notes=engine.store.folder), Locator(), Reader(), shield, board=board, own_windows=lambda: engine.windows, on_event=engine.desk_event, uipi=allowed)
     return Parts(desk, WinSys(), board)
 
 

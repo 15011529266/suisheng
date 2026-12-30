@@ -1,42 +1,30 @@
-name: Bug Report / 问题反馈
-description: Report a bug or crash in MiniSkydive / 反馈程序故障或崩溃
+name: 问题反馈
+description: 随声出错、没反应或做错了事
 labels: ["bug"]
 body:
-  - type: dropdown
-    id: platform
-    attributes:
-      label: Platform / 操作系统
-      options:
-        - macOS (Apple Silicon)
-        - macOS (Intel)
-        - Windows 10/11 (Preview)
-        - Linux (Preview)
-        - Android Phone (Preview)
-        - SkyDive-Arena / MCP
-    validations:
-      required: true
   - type: input
     id: version
     attributes:
-      label: Version or Commit / 版本号或提交
-      placeholder: e.g. v0.2.0 or commit hash
+      label: 版本
+      placeholder: 设置 > 关于 里的版本号，例如 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本
+      placeholder: 例如 Windows 11 24H2
     validations:
       required: true
   - type: textarea
     id: repro
     attributes:
-      label: Steps to Reproduce / 复现步骤
-      placeholder: 1. Launch MiniSkydive...
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: Expected vs Actual Behavior / 预期与实际表现
+      label: 怎么出现的
+      placeholder: 1. 打开微信  2. 说“……”  3. 结果……
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Logs or Screenshots / 日志或截图（请脱敏 API Key 与隐私路径）
-      placeholder: Paste relevant lines from brain.log / client.log (redact any API keys!)
+      label: 日志
+      description: 设置 > 关于 > 打开文件夹，把 logs 里最后几十行贴过来。日志已经打码，不含 key，贴之前最好再看一眼。

@@ -12,8 +12,11 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Protocol
 
 import numpy as np
@@ -286,12 +289,44 @@ class Dxgi:
             cam.release()
 
 
+class Trials:
+    """A broken graphics driver can end the whole program. A note written before each first try, and removed after it,
+    tells the next start which way of capturing did that. It is tried again after a week."""
+
+    def __init__(self, folder: Path | None, *, days: float = 7.0) -> None:
+        self._folder, self._days = folder, days
+
+    def _note(self, name: str) -> Path | None:
+        return self._folder / f"capture-{name}.trying" if self._folder else None
+
+    def fatal(self, name: str) -> bool:
+        note = self._note(name)
+        try:
+            return note is not None and time.time() - note.stat().st_mtime < self._days * 86400
+        except OSError:
+            return False
+
+    @contextmanager
+    def of(self, name: str) -> Iterator[None]:
+        note = self._note(name)
+        try:
+            if note is not None:
+                note.write_text("", encoding="utf-8")
+        except OSError:
+            note = None
+        try:
+            yield
+        finally:
+            if note is not None:
+                note.unlink(missing_ok=True)
+
+
 class Grabber:
     """Picks the fastest capture that works on this computer and falls back when it stops working."""
 
     ORDER = ("dxgi", "winrt", "gdi")
 
-    def __init__(self, prefer: str = "") -> None:
+    def __init__(self, prefer: str = "", notes: Path | None = None) -> None:
         if sys.platform != "win32":
             raise OSError("screen capture needs Windows")
         self.gdi = Gdi()
@@ -306,13 +341,21 @@ class Grabber:
         elif want in self._todo:
             self._todo = [want]
         self._retry_at = 0.0
+        self._trials = Trials(notes)
 
     def _next(self) -> None:
         """Try the next faster back end; remember the ones that do not work here."""
         while self._todo and self._fast is None:
             name = self._todo[0]
+            if self._trials.fatal(name):
+                print(f"[SuiSheng] Screen capture '{name}' brought the program down before, not used", flush=True)
+                self._todo.pop(0)
+                continue
             try:
-                self._fast, self.name = Dxgi(name), name
+                with self._trials.of(name):
+                    fast = Dxgi(name)
+                    fast.grab((0, 0, 64, 64))
+                self._fast, self.name = fast, name
                 return
             except Exception as exc:  # noqa: BLE001 - drivers fail in many ways
                 print(f"[SuiSheng] Screen capture '{name}' is not available: {type(exc).__name__}: {str(exc)[:120]}", flush=True)

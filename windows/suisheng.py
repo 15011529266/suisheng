@@ -27,13 +27,14 @@ from skydive_agent.app.settings import HOTKEYS, Settings, Store  # noqa: E402
 
 BUSY = ("working", "looking", "thinking", "acting", "waiting", "asking", "your_turn", "paused", "taken", "dictating")
 ASIDE_S = 1.2
+TROUBLE = 70
 
 
 class OneCopy:
     """The program runs once. Starting it again shows the bar of the copy that is running."""
 
     def __init__(self, name: str = "SuiSheng") -> None:
-        self.first, self._event = True, None
+        self.first, self._event, self._leave = True, None, None
         if sys.platform != "win32":
             return
         self._k = k = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -43,12 +44,13 @@ class OneCopy:
         k.SetEvent.argtypes = k.CloseHandle.argtypes = [ctypes.c_void_p]
         self._name = name
         self._event = k.CreateEventW(None, False, False, f"Local\\{name}.Show")
+        self._leave = k.CreateEventW(None, False, False, f"Local\\{name}.Quit")
         self._take()
 
     def _take(self) -> None:
         self._mutex = self._k.CreateMutexW(None, False, f"Local\\{self._name}.Running")
-        self.first = ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
-        if not self.first:
+        self.first = ctypes.get_last_error() not in (183, 5)  # it exists, or it belongs to a copy with administrator rights
+        if not self.first and self._mutex:
             self._k.CloseHandle(self._mutex)
 
     def wait(self, seconds: float) -> bool:
@@ -65,6 +67,10 @@ class OneCopy:
 
     def called(self) -> bool:
         return bool(self._event) and self._k.WaitForSingleObject(self._event, 0) == 0
+
+    def told_to_quit(self) -> bool:
+        """The installer asks for this before it replaces the files."""
+        return bool(self._leave) and self._k.WaitForSingleObject(self._leave, 0) == 0
 
 
 class App:
@@ -146,6 +152,9 @@ class App:
                 self.cards.tick(now)
             if (page := self.pages.get("history")) is not None:
                 page.tick()
+            if self.once is not None and self.once.told_to_quit():
+                self.quit()
+                return
             if self.once is not None and self.once.called():
                 self.bar.show()
 
@@ -352,11 +361,22 @@ class App:
             return
         from skydive_agent.actions.windows_executor import relaunch_windows_as_admin
 
-        if relaunch_windows_as_admin(sys.executable, [str(HERE / "suisheng.py"), "--after-restart"]):
+        exe = os.environ.get("SUISHENG_EXE", "")
+        run, args = (exe, []) if os.path.isfile(exe) else (sys.executable, [str(HERE / "suisheng.py")])
+        if relaunch_windows_as_admin(run, [*args, "--after-restart"]):
             self.quit()
 
 
 def main() -> int:
+    """Exit codes: 0 closed by the user, TROUBLE after an error (the launcher then opens the program once more)."""
+    try:
+        return _main()
+    except Exception:  # noqa: BLE001 - it has to end up in the log
+        traceback.print_exc()
+        return TROUBLE
+
+
+def _main() -> int:
     from skydive_agent.actions.windows_executor import enable_windows_dpi_awareness
 
     once = OneCopy()
@@ -367,11 +387,16 @@ def main() -> int:
     path = log.start(store.folder)
     print(f"[SuiSheng] Start. Python {sys.version.split()[0]}, {sys.platform}, log {path.name}", flush=True)
     enable_windows_dpi_awareness()
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SuiSheng")
     os.chdir(store.folder if store.folder.is_dir() else HERE)
     root = tk.Tk()
     root.withdraw()
     root.title("随声")
-    App(root, once=once).run()
+    app = App(root, once=once)
+    if "--after-trouble" in sys.argv:
+        app.on_notice("刚才出错关掉了，已经重新打开。", "warn")
+    app.run()
     print("[SuiSheng] Closed", flush=True)
     return 0
 
