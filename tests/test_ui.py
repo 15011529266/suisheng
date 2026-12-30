@@ -196,7 +196,10 @@ def test_the_bar_remembers_its_place(ui):
 
 
 # ------------------------------------------------------------------ cards
-def test_a_card_is_answered_with_its_button_but_not_by_accident(ui):
+def test_a_card_is_answered_with_its_button_but_not_by_accident(ui, monkeypatch):
+    monkeypatch.setattr(cards_module, "CALM_S", 1.5)
+    draw = cards_module.Cards._box
+    monkeypatch.setattr(cards_module.Cards, "_box", lambda *a, **kw: (time.sleep(1.6), draw(*a, **kw)))  # a busy computer
     u = ui('click @6 "删除"\n', "done\n", windows=(_with("保存", "删除"),))
     u.type("把它删掉")
     card = u.until(lambda: next((s.win for n, s in u.app.cards._all.items() if n.startswith("card")), None))
@@ -212,6 +215,14 @@ def test_a_card_is_answered_with_its_button_but_not_by_accident(ui):
         w.event_generate("<Key-y>")
     u.spin(cards_module.CALM_S)
     assert len(u.prog.engine._cards) == 1  # no key can say yes
+    u.app.cards.step_aside(True)
+    u.spin(0.05)
+    u.app.cards.step_aside(False)
+    u.spin(0.05)
+    u.click(yes)  # it has only just come back
+    u.spin(0.1)
+    assert len(u.prog.engine._cards) == 1
+    u.spin(cards_module.CALM_S)
     u.click(yes)
     u.until(lambda: not u.prog.engine._cards)
     u.until(lambda: not any(n.startswith("card") for n in u.app.cards._all))

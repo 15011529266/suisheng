@@ -16,7 +16,7 @@ else:
     import look as lk
 
 WIDTH = 460
-CALM_S = 0.45  # clicks do not count before this
+CALM_S = 0.45  # clicks do not count before a card has been in sight for this long
 
 _NO_ANSWER = {"confirm": "后自动拒绝", "plan": "后自动取消", "privacy": "后自动拒绝", "budget": "后自动停下", "pick": "后自动取消"}
 
@@ -164,10 +164,20 @@ class Cards:
         shown, body = self._open(f"card{cid}", 0)
         shown.question = cid
         born, end = time.monotonic(), time.monotonic() + card.timeout_s
+        seen, hidden = born, True
+
+        def appears(e: Any) -> None:
+            """Drawing takes a while, longer on a busy computer. What counts is when the user can see it, also when it comes back."""
+            nonlocal seen, hidden
+            if e.widget is shown.win and (hidden or e.type == tk.EventType.Map):
+                seen, hidden = time.monotonic(), e.type == tk.EventType.Map
+
+        shown.win.bind("<Map>", appears, add="+")
+        shown.win.bind("<Expose>", appears, add="+")
         risky = card.button_only or card.kind == "confirm"
 
         def pick(option: str) -> None:
-            if time.monotonic() - born >= CALM_S:
+            if time.monotonic() - seen >= CALM_S:
                 self._on_answer(cid, option)
 
         head = look.frame(body)
