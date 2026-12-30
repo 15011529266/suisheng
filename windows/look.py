@@ -102,7 +102,8 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     return r.left, r.top, r.right, r.bottom
 
 
-_SHELL = ("Progman", "WorkerW", "Shell_TrayWnd", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging")
+# The desktop, the taskbar, the task switcher, the start menu and the search. (An app from the store is an ApplicationFrameWindow.)
+_SHELL = ("#32769", "Progman", "WorkerW", "Shell_TrayWnd", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging", "Windows.UI.Core.CoreWindow")
 
 
 class _Monitor(ctypes.Structure):
@@ -553,11 +554,14 @@ class Button(tk.Label):
         if not self.winfo_viewable():
             return
         b = self._bubble = self.look.popup()
-        self.look.label(b, self.tip, 12).pack(padx=self.look.sp(9), pady=self.look.sp(5))
-        b.update_idletasks()
-        x = self.winfo_rootx() + (self.winfo_width() - b.winfo_reqwidth()) // 2
-        b.geometry(f"+{max(0, x)}+{self.winfo_rooty() - b.winfo_reqheight() - self.look.sp(8)}")
-        b.deiconify()
+        try:
+            self.look.label(b, self.tip, 12).pack(padx=self.look.sp(9), pady=self.look.sp(5))
+            b.update_idletasks()
+            x = self.winfo_rootx() + (self.winfo_width() - b.winfo_reqwidth()) // 2
+            b.geometry(f"+{max(0, x)}+{self.winfo_rooty() - b.winfo_reqheight() - self.look.sp(8)}")
+            b.deiconify()
+        except tk.TclError:  # the pointer has left, or the button is gone, before the tip was up
+            self._untip()
 
     def _untip(self) -> None:
         if self._timer:

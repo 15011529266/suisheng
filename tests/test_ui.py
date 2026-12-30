@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import gc
 import os
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import pytest
@@ -30,6 +32,23 @@ from skydive_agent.llm.errors import ModelError  # noqa: E402
 from skydive_agent.safety.privacy import Sent  # noqa: E402
 
 
+def pointer_away(root):
+    """The bar stays large under the pointer, and nobody knows where the last user of this screen has left it."""
+    end = time.monotonic() + 2
+    while max(root.winfo_pointerxy()) > 9 and time.monotonic() < end:
+        if sys.platform == "win32":
+            ctypes.windll.user32.SetCursorPos(2, 2)
+        else:
+            w = tk.Toplevel(root)
+            w.overrideredirect(True)
+            w.geometry("8x8+0+0")
+            w.update()
+            w.event_generate("<Motion>", warp=True, x=2, y=2)
+            w.update()
+            w.destroy()
+        time.sleep(0.01)
+
+
 @pytest.fixture(scope="module")
 def root():
     r = suisheng.window()
@@ -45,7 +64,7 @@ class Ui:
         self.root, self.prog, self.troubles = root, prog, []
         self.app = suisheng.App(root, engine=prog.engine, scale=1.0)
         self.app.events = prog.events
-        self.app._trouble = lambda kind, exc, trace: self.troubles.append(exc)
+        self.app._trouble = lambda kind, exc, trace: (self.troubles.append(exc), traceback.print_exception(kind, exc, trace))
         root.report_callback_exception = self.app._trouble
         self.app.pump()
         self.until(lambda: self.app.ready)
@@ -93,6 +112,7 @@ class Ui:
 @pytest.fixture
 def ui(root, tmp_path, monkeypatch):
     made = []
+    pointer_away(root)
 
     def make(*replies, settings=None, **kw):
         s = settings or Settings()
@@ -267,7 +287,11 @@ def test_the_bar_becomes_small_while_nothing_goes_on(ui, monkeypatch):
     u = ui()
     bar, over = u.app.bar, [False]
     monkeypatch.setattr(bar, "_over", lambda win: over[0])
-    later = lambda: (setattr(bar, "_busy_at", bar._busy_at - 60), setattr(bar, "_over_at", bar._over_at - 60), u.spin(0.3))  # noqa: E731
+
+    def later():
+        bar._busy_at, bar._over_at, was = bar._busy_at - 60, bar._over_at - 60, u.app._slow
+        u.until(lambda: u.app._slow > was)  # the next look at whether anything goes on
+
     later()
     assert not bar.small, "a new user should see all of it"
     u.type("静音")
@@ -275,10 +299,11 @@ def test_the_bar_becomes_small_while_nothing_goes_on(ui, monkeypatch):
     u.until(lambda: bar._line[0] == "")
     x, y = bar.rect()[:2]
     later()
-    assert bar.small and bar.rect() == (x, y, x + 54, y + 52) and bar.win.winfo_width() == 54
+    assert bar.small and bar.rect() == (x, y, x + 54, y + 52)
+    u.until(lambda: bar.win.winfo_width() == 54)
     over[0] = True
-    u.spin(0.3)
-    assert not bar.small and bar.win.winfo_width() == 540 and bar.rect()[0] == x  # the microphone has not moved
+    u.until(lambda: not bar.small and bar.win.winfo_width() == 540)
+    assert bar.rect()[0] == x  # the microphone has not moved
     over[0] = False
     later()
     assert bar.small
@@ -328,18 +353,21 @@ def test_waiting_for_its_name_looks_calm(ui):
 
 def test_starting_with_windows_is_quiet(root, tmp_path, monkeypatch):
     prog = Program(tmp_path, monkeypatch)
+    pointer_away(root)
     app = suisheng.App(root, engine=prog.engine, scale=1.0, quiet=True)
-    app.events, app.new_user = prog.events, True
-    assert not app.bar.win.winfo_viewable()
-    app.pump()
-    end = time.monotonic() + 6
-    while not app.ready and time.monotonic() < end:
-        root.update()
-    assert app.ready and app.bar.small and not app.pages
-    app._closing = True
-    for w in root.winfo_children():
-        w.destroy()
-    prog.engine.close()
+    try:
+        app.events, app.new_user = prog.events, True
+        assert not app.bar.win.winfo_viewable()
+        app.pump()
+        end = time.monotonic() + 6
+        while not app.ready and time.monotonic() < end:
+            root.update()
+        assert app.ready and app.bar.small and not app.pages
+    finally:
+        app._closing = True
+        for w in root.winfo_children():
+            w.destroy()
+        prog.engine.close()
 
 
 # ------------------------------------------------------------------ cards
@@ -359,6 +387,29 @@ def test_a_failed_task_can_be_tried_again_or_changed(ui):
     u.click("再试一次", card)
     u.until(lambda: len(u.prog.model.requests) > n and not u.app.busy)
     assert [e.title for e in u.prog.engine.history] == ["找一下上个月的合同"] * 2
+
+
+def test_a_tip_that_is_closed_while_it_opens(ui, monkeypatch):
+    u = ui()
+    page = u.app.look.window("一页", 300, 200)
+    btn = lk.Button(u.app.look, page, "按钮", lambda: None, tip="提示")
+    btn.pack()
+    page.deiconify()
+    u.until(btn.winfo_viewable)
+    popup = u.app.look.popup
+
+    def slow(**kw):
+        win = popup(**kw)
+        monkeypatch.setattr(win, "update_idletasks", lambda: btn._untip())  # the pointer leaves right now
+        return win
+
+    monkeypatch.setattr(u.app.look, "popup", slow)
+    btn._show_tip()
+    assert btn._bubble is None
+    monkeypatch.setattr(u.app.look, "popup", popup)
+    btn._show_tip()
+    assert btn._bubble.winfo_viewable()
+    btn._untip()
 
 
 def test_the_page_of_examples_fills_the_box(ui):

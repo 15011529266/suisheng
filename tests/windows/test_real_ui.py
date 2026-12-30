@@ -232,6 +232,7 @@ def test_the_small_bar_opens_under_the_pointer_and_leaves_the_keyboard_alone(sta
     stage.click(*stage.middle(bar.mic_btn))
     assert not bar.small and stage.prog.mic.is_open and stage.in_front()
     now = lk.window_rect(lk.handle(bar.win))
+    u32.SetCursorPos(5, 5)
     assert now[0] == left and now[2] - now[0] > stage.app.look.sp(500)
 
 
