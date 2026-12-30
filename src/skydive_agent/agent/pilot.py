@@ -424,17 +424,20 @@ class Pilot:
         last: Observation | None = None
         zoom: Rect | None = None
         claim, stuck, empty, repeats, prev_sig, strong = "", 0, 0, 0, "", False
+        limit, turns = self.settings.token_limit, self.settings.max_turns  # both grow when the user says "go on"
         zooms: dict[tuple[int, int], int] = {}
         for turn in range(1, 10_000):
             try:
                 await self._clear_to_go()
                 self._steering(talk)
-                if turn > self.settings.max_turns * (1 + repeats // 1000) and not await self._go_on(f"已经做了 {turn - 1} 轮，还没有完成"):
-                    return Outcome("stopped", "步骤太多，先停下了")
-                if self.settings.token_limit and self.tokens["in"] + self.tokens["out"] > self.settings.token_limit:
+                if turn > turns:
+                    if not await self._go_on(f"已经做了 {turn - 1} 轮，还没有完成"):
+                        return Outcome("stopped", "步骤太多，先停下了")
+                    turns += self.settings.max_turns
+                if limit and self.tokens["in"] + self.tokens["out"] > limit:
                     if not await self._go_on(f"这个任务已经用了 {self.tokens['in'] + self.tokens['out']} 个 token，到了你设的上限"):
                         return Outcome("stopped", "到了用量上限，先停下了")
-                    self.settings = replace(self.settings, token_limit=self.settings.token_limit * 2)
+                    limit *= 2
                 obs = await self._observe(zoom)
                 zoom = None
                 verdict = Verdict("ok")

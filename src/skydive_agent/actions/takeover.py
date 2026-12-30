@@ -23,6 +23,7 @@ THRESHOLD_PX = 40
 POLL_S = 0.01
 TAKEOVER_MESSAGE = "检测到你接管了鼠标，随时告诉我继续"
 KEYBOARD_MESSAGE = "检测到你在用键盘，我先停下，随时告诉我继续"
+VK_ESCAPE = 0x1B
 _MODIFIER_VKS = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x14, 0x90, 0x91}
 _MEDIA_VKS = set(range(0xAD, 0xB8))
 _BUTTONS = ((VK_LBUTTON, "left"), (VK_RBUTTON, "right"), (VK_MBUTTON, "middle"))
@@ -56,6 +57,7 @@ class TakeoverMonitor:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.taken: Takeover | None = None
+        self.on_escape: Callable[[], None] | None = None  # the user pressed Esc, wherever the focus is
         # What the executor holds down right now (chords, drags); only these are released on takeover.
         self.held_keys: set[int] = set()
         self.held_buttons: set[str] = set()
@@ -125,6 +127,9 @@ class TakeoverMonitor:
 
     def key_pressed(self, vk: int) -> Takeover | None:
         """Called for every physical key press."""
+        if vk == VK_ESCAPE and self.on_escape is not None:
+            self.on_escape()
+            return None
         with self._lock:
             if not self._armed or self.taken is not None or vk in _MODIFIER_VKS or vk in _MEDIA_VKS or self._ignore_keys(vk):
                 return None

@@ -1,0 +1,660 @@
+"""Everything that is not drawing, on one background thread.
+
+The window side calls `submit`, `answer`, `apply` … from its own thread and receives events through
+`emit(name, *args)`, which must be safe to call from any thread:
+
+    ready                               the desktop can be operated
+    state    name, detail               idle working looking thinking acting waiting asking your_turn paused taken dictating
+    step     text, status, rect         one action: ok | failed
+    say      text                       an answer to show (and maybe read aloud)
+    ask      text                       a question the user answers in words
+    task     title, state, note         running | done | failed | stopped
+    heard    text, final                words from the microphone
+    added    text, kind                 an instruction that went into the running task
+    mic      state                      off | on | hearing
+    card     id, Card / card_gone id    a question with buttons
+    annotate shape, rect, text, number
+    numbers  [(number, rect)]
+    metrics  dict
+    notice   text, kind                 info | warn
+    setup    text                       a model has to be chosen first
+    settings Settings                   changed by the engine
+    open     name                       settings | sent | history, asked for in words
+"""
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import os
+import re
+import sys
+import threading
+import time
+from collections.abc import Awaitable, Callable
+from concurrent.futures import Future
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from ..actions.desk import Desk
+from ..agent.pilot import Card, Pilot, PilotSettings, PilotUI
+from ..agent.steering import Instruction, classify, tidy
+from ..config import ASRConfig
+from ..llm.catalog import ModelSettings, create_model
+from ..llm.errors import ModelError
+from ..safety.gate import Gate
+from ..safety.privacy import Sent, Shield
+from ..skills.dictation import is_start, is_stop
+from ..skills.intents import parse
+from ..skills.router import Skills
+from ..skills.sound import alike
+from .hotkey import Hotkey
+from .settings import HOTKEYS, MODES, Settings, Store
+from .speaker import Speaker
+from .voice import Listener, MicError, Microphone
+
+HOLD_S = 0.35  # a key held longer than this is "hold to talk"
+IDLE_MS = 8000  # with nothing said for this long the microphone is released
+NO_MODEL = "还没有选择模型。打开设置，选一个并填好 key"
+
+_YES = re.compile(r"^(?:嗯?(?:好|对|是|行)的?|好吧|好啊|可以|没错|没问题|确定|确认|同意|允许|执行|继续|发送|发吧|发|做吧|去吧|来吧|ok|okay|yes|yep|sure|go ahead)(?:[吧啊呀了的]|，?谢谢)*$", re.I)
+_NO = re.compile(r"^(?:不|不行|不要|不可以|不能|不用|别|别发|别点|别做|先别|不同意|不允许|拒绝|不是|no|nope|don'?t)(?:[吧啊呀了]|，?谢谢)*$", re.I)
+_NTH = re.compile(r"^(?:要|选|就)?第?([一二三四五六1-6])(?:个|号|项)?$")
+_MODE = re.compile(r"^(?:请|帮我)?(?:(?P<verb>切换?(?:到|成|为)?|改[成为]|换[成到])|进入|打开|开启|用)?\s*(?:随声的?)?(?P<name>接管|直接操作|先看计划|看计划|计划|画圈引导|画圈|引导|只指不点|只引导)(?P<word>模式)?(?:吧|啊)?$")
+_MODE_NAMES = {"接管": "drive", "直接操作": "drive", "先看计划": "plan", "看计划": "plan", "计划": "plan"}
+_OPEN = ((re.compile(r"^(?:打开|看看?|显示)?随声的?设置$"), "settings"), (re.compile(r"^(?:给我|让我)?(?:看看|打开|显示)?(?:你|随声|都)*(?:发了|发出去了?|发送了?|传了)(?:些|了)?什么(?:出去|给云端|给AI)?$", re.I), "sent"),
+         (re.compile(r"^(?:打开|看看?|显示)(?:随声的?)?(?:任务)?历史(?:记录)?$"), "history"))
+_HUSH = re.compile(r"^(?:别念了|不要念了|别读了|不用念了|闭嘴|安静(?:一下|点)?|别说话了?|stop talking|be quiet)$", re.I)
+_DEAF = re.compile(r"^(?:关(?:闭|掉)?麦克风|别听了|不用听了|停止听|stop listening)$", re.I)
+
+
+@dataclass
+class Entry:
+    """A finished or running task, for the history."""
+
+    title: str
+    state: str = "running"
+    note: str = ""
+    ts: float = field(default_factory=time.time)
+    steps: list[list[str]] = field(default_factory=list)  # [text, ok | failed]
+    tokens: dict[str, int] = field(default_factory=dict)
+    ms: dict[str, int] = field(default_factory=dict)
+    model: str = ""
+
+
+@dataclass
+class Parts:
+    """The pieces that touch the computer. Tests put a simulated desktop here."""
+
+    desk: Desk
+    system: Any = None
+    board: Any = None
+    recognize: Callable[[bytes], Awaitable[str]] | None = None
+    score: Callable[[bytes], float] | None = None
+    forget: Callable[[], None] = lambda: None
+    microphone: Any = None
+    speaker: Any = None
+    hotkey: Any = None
+
+
+def windows_parts(engine: Engine, shield: Shield) -> Parts:
+    from ..actions.clipboard import WinClipboard
+    from ..actions.locator import Locator
+    from ..actions.ocr import Reader
+    from ..actions.screen_feed import Grabber
+    from ..actions.win32 import Win32
+    from ..actions.windows_executor import check_windows_uipi_target
+    from ..skills.winsys import WinSys
+
+    def allowed(*where: int) -> tuple[bool, str]:
+        ok, _ = check_windows_uipi_target(*where)
+        return ok, "" if ok else "这个窗口是用管理员身份运行的，Windows 不允许普通软件操作它。可以在设置里用管理员身份重启随声"
+
+    board = WinClipboard()
+    desk = Desk(Win32(), Grabber(), Locator(), Reader(), shield, board=board, own_windows=lambda: engine.windows, on_event=engine.desk_event, uipi=allowed)
+    return Parts(desk, WinSys(), board)
+
+
+class Engine(PilotUI):
+    def __init__(self, emit: Callable[..., None], *, store: Store | None = None, build: Callable[[Engine, Shield], Parts] = windows_parts) -> None:
+        self.emit = emit
+        self.store = store or Store()
+        self.settings = self.store.load()
+        self.windows: frozenset[int] = frozenset()  # SuiSheng's own windows
+        self.shield = Shield(self.settings.privacy(), self.settings.rules())
+        self.history: list[Entry] = []
+        self.now = ("idle", "")
+        self._build = build
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._ready, self._quit = threading.Event(), asyncio.Event()
+        self._cards: dict[int, tuple[Card, asyncio.Future[str]]] = {}
+        self._ids = itertools.count(1)
+        self._models: tuple[Any, Any] | None = None
+        self._no_model = NO_MODEL
+        self._by_voice = False
+        self._mic_was_on = False
+        self._jobs: set[asyncio.Task[Any]] = set()
+        self._recognizer: Any = None
+        self._told_at = -100.0
+
+    # ================================================================== life cycle
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="engine", daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        """Stop everything. Called from the window thread when the program ends."""
+        if self._loop is not None and self._thread is not None and self._thread.is_alive():
+            self._loop.call_soon_threadsafe(self._quit.set)
+            self._thread.join(timeout=6)
+
+    def wait_ready(self, timeout: float = 30) -> bool:
+        return self._ready.wait(timeout)
+
+    def _run(self) -> None:
+        try:
+            asyncio.run(self._main())
+        except Exception as exc:  # noqa: BLE001
+            print(f"[SuiSheng] The engine stopped: {type(exc).__name__}: {exc}", flush=True)
+            self.emit("notice", f"随声的后台出错了：{type(exc).__name__}。请重新打开随声", "warn")
+
+    async def _main(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._set_up()
+        self._ready.set()
+        self.emit("ready")
+        if self.store.note:
+            self.emit("notice", self.store.note, "warn")
+        try:
+            await self._quit.wait()
+        finally:
+            await self._tear_down()
+
+    def _set_up(self) -> None:
+        s = self.settings
+        self.parts = parts = self._build(self, self.shield)
+        self.desk = parts.desk
+        self.skills = Skills(self.desk, system=parts.system, board=parts.board, settings=s.skills(), data_dir=self.store.folder)
+        self.gate = Gate(s.confirm, self.shield.rules)
+        self.pilot = Pilot(self.desk, self, self._quick, strong=self._strong, gate=self.gate, skills=self.skills, settings=PilotSettings(s.mode, token_limit=s.token_limit))
+        self.desk.monitor.on_escape = lambda: self.call(self.pilot.stop, "按 Esc 停下了")
+        self.speaker = parts.speaker or Speaker(changed=lambda on: self.emit("speaking", on), trouble=lambda text: self.emit("notice", text, "info"))
+        self.listener = self._make_listener(parts)
+        self.mic = parts.microphone or Microphone(self._audio_in, s.microphone)
+        if parts.microphone is not None:
+            parts.microphone.on_audio = self._audio_in
+        self.hotkey = parts.hotkey or Hotkey(lambda: self.call(self._key_down), lambda held: self.call(self._key_up, held))
+        self._load_history()
+        self._make_models()
+        self.skills.warm_up()
+        self._later(self._warm_up())
+
+    def _make_listener(self, parts: Parts) -> Listener:
+        score, forget = parts.score, parts.forget
+        if score is None:
+            score, forget = _speech_detector()
+        listener = Listener(score, parts.recognize or self._transcribe, started=self._speech_began, heard=lambda text: self.emit("heard", text, False), sentence=self._sentence, noise=self._only_noise,
+                            complete=self._is_complete, spoken=lambda: self.speaker.audible, forget=forget)
+        listener.words = list(self.settings.words)
+        return listener
+
+    async def _warm_up(self) -> None:
+        """Slow first times, done before the user needs them."""
+        if sys.platform == "win32" and not await asyncio.to_thread(self.hotkey.set, self.settings.hotkey):
+            self.emit("notice", f"{HOTKEYS[self.settings.hotkey]} 已经被别的软件占用，请在设置里换一个热键", "warn")
+        await asyncio.gather(self.pilot.do(getattr(self.desk.pixels, "warm_up", lambda: "")), self._load_recognizer(), self._warm_model(), return_exceptions=True)
+
+    async def _tear_down(self) -> None:
+        self.hotkey.close()
+        await asyncio.to_thread(self.mic.close)
+        self.speaker.close()
+        for _card, answer in list(self._cards.values()):
+            if not answer.done():
+                answer.cancel()
+        await self.pilot.close()
+        self.skills.close()
+        for job in list(self._jobs):
+            job.cancel()
+        for model in set(self._models or ()):
+            await model.aclose()
+
+    def call(self, fn: Callable[..., Any], *args: Any) -> Future[Any]:
+        """Run a function or coroutine function on the engine thread. The result can be waited for."""
+        done: Future[Any] = Future()
+
+        async def run() -> None:
+            try:
+                res = fn(*args)
+                done.set_result(await res if asyncio.iscoroutine(res) else res)
+            except asyncio.CancelledError:
+                done.cancel()
+                raise
+            except BaseException as exc:  # noqa: BLE001 - belongs to the caller
+                print(f"[SuiSheng] {getattr(fn, '__name__', fn)}: {type(exc).__name__}: {exc}", flush=True)
+                done.set_exception(exc)
+
+        if self._loop is None or self._loop.is_closed():
+            done.set_exception(RuntimeError("the engine is not running"))
+        else:
+            self._loop.call_soon_threadsafe(lambda: self._later(run()))
+        return done
+
+    def _later(self, work: Any) -> asyncio.Task[Any]:
+        job = asyncio.ensure_future(work)
+        self._jobs.add(job)
+        job.add_done_callback(self._jobs.discard)
+        return job
+
+    # ================================================================== the model
+    def _quick(self) -> Any:
+        if self._models is None:
+            self.emit("setup", self._no_model)
+            raise ModelError(self._no_model)
+        return self._models[0]
+
+    def _strong(self) -> Any:
+        return self._models[1] if self._models is not None else self._quick()
+
+    def _make_models(self) -> None:
+        """Create the clients for the current settings."""
+        old, self._models = self._models, None
+        chosen = self.settings.model()
+        self._no_model = NO_MODEL if chosen is None else f"{chosen.ready()}，请到设置里补上"
+        if chosen is not None and not chosen.ready():
+            try:
+                quick = create_model(chosen, shield=self.shield)
+                strong = create_model(chosen, strong=True, shield=self.shield)
+            except (ModelError, ImportError) as exc:
+                self._no_model = str(exc)
+            else:
+                # The instructions name one unit for positions, so a helper that counts differently cannot step in.
+                if strong.model == quick.model or strong.camera.normalized != quick.camera.normalized:
+                    self._later(strong.aclose())
+                    strong = quick
+                self._models = quick, strong
+        for model in set(old or ()):
+            self._later(model.aclose())
+
+    async def _change_model(self) -> None:
+        """A running task keeps its model until it is finished."""
+        await self.pilot.wait()
+        self._make_models()
+        await self._warm_model()
+
+    async def _warm_model(self) -> None:
+        if self._models is not None and self._models[0].local:
+            await self._models[0].warm_up()  # a local model needs time to get into the memory of the graphics card
+
+    async def check_model(self, chosen: ModelSettings) -> Any:
+        """The "test connection" button."""
+        from ..llm.check import check_settings
+
+        return await check_settings(chosen)
+
+    # ================================================================== settings
+    async def apply(self, new: Settings) -> None:
+        """Take over changed settings at once, without a restart."""
+        old, self.settings = self.settings, deepcopy(new)
+        s = self.settings
+        self.shield.settings = s.privacy()
+        self.shield.rules = self.gate.rules = s.rules()
+        self.gate.level = s.confirm
+        self.pilot.settings = replace(self.pilot.settings, mode=s.mode, token_limit=s.token_limit)
+        self.skills.settings, self.skills.files.allowed = s.skills(), list(s.folders)
+        self.listener.words = list(s.words)
+        if (old.vendor, old.vendors.get(old.vendor)) != (s.vendor, s.vendors.get(s.vendor)):
+            if self.pilot.busy:
+                self.emit("notice", "做完现在的任务就换成新模型", "info")
+            self._later(self._change_model())
+        if old.microphone != s.microphone:
+            on = self.mic.is_open
+            await asyncio.to_thread(self.mic.close)
+            self.mic.device = s.microphone
+            if on:
+                await self._open_mic()
+        if old.recognizer != s.recognizer:
+            self._recognizer = None
+            self._later(self._load_recognizer())
+        if not s.speak:
+            self.speaker.stop()
+        if old.hotkey != s.hotkey and sys.platform == "win32" and not await asyncio.to_thread(self.hotkey.set, s.hotkey):
+            self.emit("notice", f"{HOTKEYS[s.hotkey]} 已经被别的软件占用，请换一个热键", "warn")
+        await self._save()
+
+    async def _save(self) -> None:
+        try:
+            await asyncio.to_thread(self.store.save, deepcopy(self.settings))
+        except OSError as exc:
+            self.emit("notice", f"设置没有存下来：{exc.strerror or exc}", "warn")
+        self.emit("settings", deepcopy(self.settings))
+
+    async def set_mode(self, mode: str) -> None:
+        await self.apply(replace(self.settings, mode=mode))
+        self.emit("notice", f"现在是“{MODES[mode]}”模式", "info")
+
+    # ================================================================== what the user says
+    async def submit(self, text: str, source: str = "text") -> None:
+        text = (text or "").strip()
+        if not text:
+            self.pilot.hold(False)
+            return
+        if self._cards and self._answered(text):
+            self.pilot.hold(False)
+            return
+        if not self.pilot.dictating and await self._to_the_program(text):
+            self.pilot.hold(False)
+            return
+        if source == "text":
+            self._by_voice = False
+            if not self.pilot.busy:
+                await self.pilot.do(self._give_focus_back)
+        else:
+            self._by_voice = True
+        self.speaker.stop()
+        await self.pilot.submit(text, source=source)
+
+    def _give_focus_back(self) -> None:
+        """The sentence was typed into SuiSheng, but it is meant for the window behind it."""
+        behind = self.desk.front()
+        if behind and self.desk.api.foreground_hwnd() in self.windows:
+            self.desk.api.activate(behind)
+
+    async def _to_the_program(self, text: str) -> bool:
+        s = tidy(text)
+        m = _MODE.match(s)
+        if m and (m["word"] or m["verb"]):
+            await self.set_mode(_MODE_NAMES.get(m["name"], "guide"))
+        elif what := next((name for rule, name in _OPEN if rule.match(s)), ""):
+            self.emit("open", what)
+        elif _HUSH.match(s):
+            self.speaker.stop()
+        elif _DEAF.match(s):
+            await self.close_mic()
+        else:
+            return False
+        return True
+
+    def _spoken_option(self, card: Card, text: str) -> str | None:
+        """Which button do these words mean? None: they are not an answer."""
+        s = tidy(text)
+        for option, label in card.options:
+            if s and (s.lower() == label.lower() or (len(s) >= 2 and alike(label, s) >= 0.9)):
+                return option
+        if _NO.match(s):
+            return next((o for o, _ in card.options if o == "no"), None)
+        if card.kind == "pick":
+            n = _NTH.match(s)
+            i = "一二三四五六".find(n[1]) if n and not n[1].isdigit() else int(n[1]) - 1 if n else -1
+            named = [o for o, label in card.options if o != "no" and len(s) >= 2 and s.lower() in label.lower()]
+            return card.options[i][0] if 0 <= i < len(card.options) - 1 else named[0] if len(named) == 1 else None
+        return card.options[0][0] if _YES.match(s) else None
+
+    def _answered(self, text: str) -> bool:
+        cid, (card, _answer) = next(reversed(self._cards.items()))
+        option = self._spoken_option(card, text)
+        if option is None:
+            return False
+        if card.button_only and option != "no":
+            self.emit("notice", "这一步要用鼠标点按钮才算数", "info")
+        else:
+            self.answer(cid, option)
+        return True
+
+    def answer(self, cid: int, option: str) -> None:
+        """A button of a card. On the engine thread."""
+        if cid in self._cards and not self._cards[cid][1].done():
+            self._cards[cid][1].set_result(option)
+
+    def composing(self, on: bool) -> None:
+        """The user is writing in SuiSheng's own box: no keys for other windows meanwhile."""
+        self.desk.composing = on
+
+    # ================================================================== PilotUI
+    def state(self, name: str, detail: str = "") -> None:
+        self.now = (name, detail)
+        self.emit("state", name, detail)
+
+    def step(self, text: str, status: str, rect: Any = None) -> None:
+        if self.history and self.history[0].state == "running":
+            self.history[0].steps.append([self.shield.vault.mask(text), status])
+        self.emit("step", text, status, rect)
+
+    def say(self, text: str) -> None:
+        self.emit("say", text)
+        self._speak(text)
+
+    def ask(self, question: str) -> None:
+        self.emit("ask", question)
+        self._speak(question)
+
+    def _speak(self, text: str) -> None:
+        if self.settings.speak and self._by_voice:
+            self.speaker.say(text, voice=self.settings.voice, speed=self.settings.speed)
+
+    def task(self, title: str, state: str, note: str = "") -> None:
+        note, title = self.shield.vault.mask(note), self.shield.vault.mask(title)
+        if state == "running":
+            self.history.insert(0, Entry(title))
+            del self.history[100:]
+        elif self.history:
+            self.history[0].state, self.history[0].note = state, note
+            self._later(asyncio.to_thread(self._save_history))
+            self.listener.quiet_ms = 0
+        self.emit("task", title, state, note)
+
+    def annotate(self, shape: str, rect: Any, text: str = "", number: int = 0) -> None:
+        self.emit("annotate", shape, rect, text, number)
+
+    def numbers(self, items: list[tuple[int, Any]]) -> None:
+        self.emit("numbers", items)
+
+    def heard(self, ins: Instruction) -> None:
+        self.emit("added", ins.text, ins.kind)
+
+    def metrics(self, data: dict[str, Any]) -> None:
+        if self.history and self.history[0].state == "running":
+            e = self.history[0]
+            e.tokens = data.get("tokens") or e.tokens
+            e.model = data.get("model") or e.model
+            for k, v in (data.get("times") or {}).items():
+                e.ms[k] = e.ms.get(k, 0) + v
+        self.emit("metrics", data)
+
+    def remember(self, key: str, value: Any) -> None:
+        setattr(self.settings, key, value)
+        self._later(self._save())
+
+    async def choose(self, card: Card) -> str:
+        cid, answer = next(self._ids), asyncio.get_running_loop().create_future()
+        self._cards[cid] = card, answer
+        self.emit("card", cid, card)
+        try:
+            return await asyncio.wait_for(answer, card.timeout_s)
+        except TimeoutError:
+            return ""
+        finally:
+            self._cards.pop(cid, None)
+            self.emit("card_gone", cid)
+
+    def desk_event(self, kind: str, _data: dict[str, Any]) -> None:
+        """From the thread that owns the hands."""
+        if kind == "hands_off":
+            self.emit("state", "waiting", "等你的手停下来再操作")
+
+    # ================================================================== microphone
+    @property
+    def level(self) -> float:
+        """0..1, for the meter."""
+        return max(0.0, min(1.0, (self.listener.level + 60) / 45)) if self._ready.is_set() and self.mic.is_open else 0.0
+
+    async def toggle_mic(self) -> None:
+        if self.mic.is_open:
+            self.listener.finish()
+            await self.close_mic()
+        else:
+            await self._open_mic()
+
+    async def _open_mic(self) -> None:
+        if self.mic.is_open:
+            return
+        self.listener.reset()
+        try:
+            await asyncio.to_thread(self.mic.open)
+        except MicError as exc:
+            self.emit("notice", str(exc), "warn")
+            self.emit("mic", "off")
+            return
+        self.emit("mic", "on")
+        if not self.pilot.busy:
+            self._later(self._get_ready())
+
+    async def _get_ready(self) -> None:
+        """The user is about to speak: connect to the model and read the window in front meanwhile."""
+        try:
+            if self._models is not None:
+                await self.pilot.prepare()
+            else:
+                await self.pilot.do(self.desk.prefetch)
+        except (ModelError, OSError) as exc:
+            print(f"[SuiSheng] prepare: {exc}", flush=True)
+
+    async def close_mic(self) -> None:
+        await asyncio.to_thread(self.mic.close)
+        if self.listener.in_speech:
+            self.listener.reset()
+        self.emit("mic", "off")
+
+    async def _key_down(self) -> None:
+        self._mic_was_on = self.mic.is_open
+        self.listener.held = True
+        self.speaker.stop()
+        await self._open_mic()
+
+    async def _key_up(self, held_s: float) -> None:
+        if held_s >= HOLD_S:
+            await asyncio.sleep(0.12)  # the last syllable is still on its way
+            self.listener.held = False
+            self.listener.finish()
+            if not self._mic_was_on and self.settings.listen != "always":
+                await self.close_mic()
+            return
+        self.listener.held = False
+        if self._mic_was_on:
+            self.listener.finish()
+            await self.close_mic()
+
+    def _audio_in(self, pcm: bytes) -> None:
+        """From the audio thread."""
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._audio, pcm)
+
+    def _audio(self, pcm: bytes) -> None:
+        if not self.mic.is_open:
+            return
+        self.listener.feed(pcm)
+        if self.listener.quiet_ms >= IDLE_MS and self.settings.listen != "always" and not (self.pilot.busy or self._cards or self.listener.held or self.listener.in_speech):
+            self.listener.quiet_ms = 0
+            self._later(self.close_mic())
+
+    def _speech_began(self) -> None:
+        self.speaker.stop()
+        self.pilot.hold(True)
+        self.emit("mic", "hearing")
+
+    def _only_noise(self) -> None:
+        self.pilot.hold(False)
+        self.emit("heard", "", True)
+        self.emit("mic", "on" if self.mic.is_open else "off")
+
+    def _sentence(self, text: str) -> None:
+        self.emit("heard", text, True)
+        self.emit("mic", "on" if self.mic.is_open else "off")
+        self._later(self.submit(text, "voice"))
+
+    def _is_complete(self, text: str) -> bool:
+        """Can this be carried out right away, without waiting for more words?"""
+        if self.pilot.dictating:
+            return is_stop(text)
+        if self._cards:
+            return self._spoken_option(next(reversed(self._cards.values()))[0], text) is not None
+        if classify(text)[0] in ("stop", "pause", "resume") or is_start(text):
+            return True
+        intent = parse(text, voice=True)
+        return intent is not None and intent.kind not in ("type", "chat", "search", "open", "click", "where", "find_file", "open_file")
+
+    # ------------------------------------------------------------------ recognition
+    async def _load_recognizer(self) -> None:
+        if self.parts.recognize is not None:
+            return
+        from ..audio.asr import LocalSenseVoiceASR
+
+        self._recognizer = asr = LocalSenseVoiceASR(ASRConfig(local_profile=self.settings.recognizer))
+        try:
+            await asr.prewarm()
+        except Exception as exc:  # noqa: BLE001 - file missing, download failed, library missing
+            print(f"[SuiSheng] Speech recognition is not available: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+            self.emit("notice", "语音识别没有准备好，可以先打字。检查网络后重新打开随声再试", "warn")
+
+    async def _transcribe(self, pcm: bytes) -> str:
+        if self._recognizer is None:
+            await self._load_recognizer()
+        try:
+            return str((await self._recognizer.transcribe(pcm, 16000)).text)
+        except Exception:
+            if time.monotonic() - self._told_at > 30:
+                self._told_at = time.monotonic()
+                self.emit("notice", "语音识别还没有准备好，可以先打字", "warn")
+            raise
+
+    # ================================================================== history and what was sent
+    def sent(self) -> list[Sent]:
+        return list(self.shield.sent)
+
+    @property
+    def _history_file(self) -> Path:
+        return self.store.folder / "history.json"
+
+    def _load_history(self) -> None:
+        try:
+            raw = json.loads(self._history_file.read_text("utf-8"))
+            self.history = [Entry(**{k: e[k] for k in Entry.__dataclass_fields__ if k in e}) for e in raw if isinstance(e, dict) and isinstance(e.get("title"), str)][:100]
+        except (OSError, ValueError, TypeError):
+            self.history = []
+        for e in self.history:
+            if e.state == "running":
+                e.state = "stopped"
+
+    def _save_history(self) -> None:
+        try:
+            tmp = self._history_file.with_suffix(".tmp")
+            self.store.folder.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps([asdict(e) for e in list(self.history)], ensure_ascii=False), "utf-8")
+            os.replace(tmp, self._history_file)
+        except OSError as exc:
+            print(f"[SuiSheng] History not saved: {exc}", flush=True)
+
+    def clear_history(self) -> None:
+        self.history = [e for e in self.history if e.state == "running"]
+        self.shield.sent.clear()
+        self._history_file.unlink(missing_ok=True)
+
+    def again(self, title: str) -> Awaitable[None]:
+        return self.submit(title)
+
+
+def _speech_detector() -> tuple[Callable[[bytes], float], Callable[[], None]]:
+    """The Silero network, or loudness alone when it cannot be loaded."""
+    from ..audio.vad import _locate_silero_onnx, _SileroOnnxScorer, rms_dbfs
+
+    try:
+        scorer = _SileroOnnxScorer(_locate_silero_onnx())
+        return scorer.score, scorer.reset_states
+    except Exception as exc:  # noqa: BLE001
+        print(f"[SuiSheng] Speech detector missing, using loudness: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
+        return (lambda win: 1.0 if rms_dbfs(win) > -38 else 0.0), (lambda: None)
+
+
+__all__ = ["Engine", "Entry", "Parts", "windows_parts"]
