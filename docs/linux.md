@@ -1,3 +1,5 @@
+> 这一页来自上游 MiniSkydive，讲的是原版程序，保留下来方便合并更新。随声的说明见 [README](../README.md)。
+
 # MiniSkydive for Linux (x86_64)
 
 MiniSkydive runs natively on Linux (`x86_64` — Ubuntu, Debian, Fedora, Arch, X11 / Wayland / Xvfb) with a lightweight native floating companion bar, compositor-independent click-through HUD captions & **Virtual AI Cursor**, full-duplex **OpenAI Realtime** & **Google Gemini Live** WebSocket streaming, and pre-bundled offline `SenseVoice-Small int8` + `silero_vad.onnx`.

@@ -1,16 +1,13 @@
----
 name: CI
 
+# Every push: tests on Linux, then the installer, then the installer and the program on a real Windows.
+# A tag such as v0.1.0: the same, with a smaller installer, which ends up under Releases.
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**", "assets/**"]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
-    inputs:
-      windows:
-        description: "Also run on a real Windows machine (uses more minutes)"
-        type: boolean
-        default: true
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -21,7 +18,7 @@ permissions:
 
 jobs:
   linux:
-    name: Linux checks
+    name: Tests
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -29,45 +26,116 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
-      - name: System libraries
+          cache: pip
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - name: Packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libportaudio2 python3-tk x11-xserver-utils xdotool xvfb
-      - name: Python packages
-        run: |
           pip install -e ".[dev]" mss pytest-xdist
           pip install --no-deps silero-vad
-      - name: Tests
+      - name: Python
         run: xvfb-run -a pytest -q -n 4
+      - name: Launcher
+        working-directory: windows/launcher
+        run: |
+          go test ./...
+          GOOS=windows go vet ./...
 
-  windows:
-    name: Windows checks
+  package:
+    name: Installer
     needs: linux
-    if: ${{ github.event_name == 'push' || inputs.windows }}
-    runs-on: windows-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
           cache: false
-      - name: Python packages
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/suisheng-build
+          key: build-${{ hashFiles('windows/package.py') }}
+      - name: Build
         run: |
-          pip install -e ".[dev,windows]" pytest-xdist
-          pip install --no-deps silero-vad
-      - name: Tests
-        run: pytest -q -n 4
-      - name: Launcher
-        working-directory: windows/launcher
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
+          pip install uv
+          python windows/package.py ${{ startsWith(github.ref, 'refs/tags/') && ' ' || '--quick' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: dist/SuiSheng-Setup.exe
+          retention-days: 3
+          compression-level: 0
+
+  windows:
+    name: Real Windows
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: setup
+      - name: Install, open, update, remove
+        shell: powershell
+        run: ./tests/windows/check_install.ps1 setup\SuiSheng-Setup.exe
+      - name: Hands, eyes and windows
+        if: ${{ !cancelled() }}
         shell: pwsh
+        env:
+          SUISHENG_REAL: "1"
+          PYTHONUTF8: "1"
         run: |
-          $env:MINISKYDIVE_TEST_PYTHON = (python -c "import sys; print(sys.executable)").Trim()
-          go test ./...
-          go build -trimpath -ldflags="-s -w -H=windowsgui" -o "$env:RUNNER_TEMP\SuiSheng.exe" ./cmd/launcher
-          if (!(Test-Path "$env:RUNNER_TEMP\SuiSheng.exe")) { throw "SuiSheng.exe build failed" }
+          # The program is tested with the Python and the packages that its users get.
+          Start-Process setup\SuiSheng-Setup.exe "/S" -Wait
+          $py = "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe"
+          pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest pluggy iniconfig pygments colorama
+          $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
+          & $py -m pytest -q -p no:cacheprovider tests\windows
+      - name: The other tests, with the same Python
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest-xdist execnet
+          $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
+          & "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe" -m pytest -q -n 4 -p no:cacheprovider
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: windows-results
+          path: |
+            dist/real
+            ~/AppData/Local/SuiSheng/logs
+          retention-days: 14
+
+  release:
+    name: Release
+    needs: windows
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum SuiSheng-Setup.exe | tee SHA256.txt
+          gh release create "$GITHUB_REF_NAME" SuiSheng-Setup.exe SHA256.txt --title "随声 ${GITHUB_REF_NAME#v}" --generate-notes

@@ -1,3 +1,5 @@
+> 这一页来自上游 MiniSkydive，讲的是原版程序，保留下来方便合并更新。随声的说明见 [README](../README.md)。
+
 # MiniSkydive for Windows 10/11 (x64)
 
 MiniSkydive runs natively on Windows 10 & Windows 11 (x64) with a lightweight native floating companion bar, a click-through full-screen ink, caption & **Virtual AI Cursor** overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT`, excluded from self-capture on Win10 2004+/Win11), Per-Monitor DPI Awareness v2, Win32 `SendInput` Unicode/CJK injection, full-duplex **OpenAI Realtime** & **Google Gemini Live** WebSocket streaming (Clash / v2rayN System Proxy compatible), and built-in local `SenseVoice-Small int8` streaming speech recognition.

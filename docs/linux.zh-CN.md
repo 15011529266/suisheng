@@ -1,3 +1,5 @@
+> 这一页来自上游 MiniSkydive，讲的是原版程序，保留下来方便合并更新。随声的说明见 [README](../README.md)。
+
 # MiniSkydive Linux (x86_64) 使用指南
 
 MiniSkydive 原生支持 Linux 桌面（`x86_64` — Ubuntu / Debian / Fedora / Arch，兼容 X11 / Wayland / Xvfb），提供轻量原生底部悬浮条、鼠标穿透的屏幕字幕与**虚拟 AI 鼠标光标（Virtual AI Cursor）**、原生全双工 **OpenAI Realtime** 与 **Google Gemini Live** 实时音视频流接口，并内置离线 `SenseVoice-Small int8` 与 `silero_vad.onnx` 语音模型。

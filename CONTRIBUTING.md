@@ -24,7 +24,7 @@
 pip install -e ".[dev,windows]" pytest-xdist && pip install --no-deps silero-vad
 pytest -q -n 4                      # Linux 上前面加 xvfb-run -a
 cd windows/launcher && go test ./...
-python tests/windows/run.py         # 只在 Windows 上：真实窗口、输入、控件、文字识别
+set SUISHENG_REAL=1&& pytest tests/windows   # 只在 Windows 上：真实窗口、输入、控件、文字识别，会占用鼠标键盘
 ```
 
 ## 打包
