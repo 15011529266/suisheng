@@ -33,8 +33,9 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -118,7 +119,7 @@ def windows_parts(engine: Engine, shield: Shield) -> Parts:
         return ok, "" if ok else "这个窗口是用管理员身份运行的，Windows 不允许普通软件操作它。可以在设置里用管理员身份重启随声"
 
     board = WinClipboard()
-    desk = Desk(Win32(), Grabber(notes=engine.store.folder), Locator(), Reader(), shield, board=board, own_windows=lambda: engine.windows, on_event=engine.desk_event, uipi=allowed)
+    desk = Desk(Win32(), Grabber(notes=engine.store.folder), Locator(), Reader(), shield, board=board, own_windows=lambda: engine.windows, on_event=engine.desk_event, uipi=allowed, curtain=engine.curtain)
     return Parts(desk, WinSys(), board)
 
 
@@ -128,6 +129,8 @@ class Engine(PilotUI):
         self.store = store or Store()
         self.settings = self.store.load()
         self.windows: frozenset[int] = frozenset()  # SuiSheng's own windows
+        self.exposed = False  # they show up in screenshots
+        self.behind = threading.Event()  # they are off the screen now
         self.shield = Shield(self.settings.privacy(), self.settings.rules())
         self.history: list[Entry] = []
         self.now = ("idle", "")
@@ -542,6 +545,21 @@ class Engine(PilotUI):
             self.emit("state", "waiting", "等你的手停下来再操作")
         elif kind == "in_the_way":
             self.emit("step_aside")
+
+    @contextmanager
+    def curtain(self) -> Iterator[None]:
+        """Before Windows 10 version 2004 our windows show up in screenshots: they disappear for that moment."""
+        if not self.exposed:
+            yield
+            return
+        self.behind.clear()
+        self.emit("curtain", True)
+        self.behind.wait(0.4)
+        time.sleep(0.05)  # until the desktop is drawn without them
+        try:
+            yield
+        finally:
+            self.emit("curtain", False)
 
     # ================================================================== microphone
     @property

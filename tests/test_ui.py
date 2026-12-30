@@ -4,6 +4,7 @@ from __future__ import annotations
 import gc
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -338,6 +339,37 @@ def test_our_windows_step_aside_for_a_click(ui):
     u.app.on_step("点了", "ok", (10, 10, 60, 30))
     u.spin(0.05)
     assert u.app.bar.win.winfo_viewable() and u.app.cards._all["reply"].win.winfo_viewable()
+
+
+def test_an_old_windows_takes_our_windows_off_the_screen_for_each_picture(ui):
+    u = ui()
+    u.app.cards.answer("说明")
+    u.app.canvas.add("circle", (300, 300, 380, 330), "点这里")
+    u.spin(0.05)
+    e, bar = u.prog.engine, u.app.bar.win
+    ours = [bar, u.app.cards._all["reply"].win, u.app.canvas._layers["ink"].win]
+    assert not e.exposed and all(w.winfo_viewable() for w in ours)
+    bar.kept_out, u.app._tops = False, ()  # what dress() reports before version 2004
+    u.spin(0.05)
+    assert e.exposed
+    seen = []
+
+    def take_picture():
+        with e.curtain():
+            seen.append(e.behind.is_set())
+            time.sleep(0.15)
+        seen.append("done")
+
+    t = threading.Thread(target=take_picture)
+    t.start()
+    u.until(lambda: seen)
+    assert seen == [True] and not any(w.winfo_viewable() for w in ours)
+    u.until(lambda: len(seen) == 2)
+    u.spin(0.1)
+    t.join()
+    assert all(w.winfo_viewable() for w in ours)
+    u.app.on_step("点了", "ok", (10, 10, 60, 30))
+    assert not u.app.canvas._flashes, "a flash would look like a change on the screen"
 
 
 # ------------------------------------------------------------------ settings, history, what was sent

@@ -133,6 +133,7 @@ class App:
         if tops != self._tops:
             self._tops = tops
             self.engine.windows = frozenset(h for w in tops if (h := lk.handle(w)))
+            self.engine.exposed = not (self.bar.win.kept_out and self.canvas.kept_out)
         if now - self._drawn >= 0.03:
             self._drawn = now
             if self.bar.moving:
@@ -180,7 +181,7 @@ class App:
         if self._aside:
             self._step_back()
         if status == "ok":
-            if rect:
+            if rect and self.canvas.hidden and not self.engine.exposed:  # in a screenshot the flash would pass for a change
                 self.canvas.flash(rect)
         else:
             self.bar.flash(f"{text}，没有成功", "amber", 1.4)
@@ -266,6 +267,16 @@ class App:
         self.bar.step_aside(True)
         self.cards.step_aside(True)
         self.root.update_idletasks()
+
+    def on_curtain(self, down: bool) -> None:
+        """Only where Windows cannot keep our windows out of screenshots."""
+        self.canvas.step_aside(down)
+        if down or not self._aside:
+            self.bar.step_aside(down)
+            self.cards.step_aside(down)
+        self.root.update_idletasks()
+        if down:
+            self.engine.behind.set()
 
     def _step_back(self) -> None:
         self._aside = 0.0

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from contextlib import contextmanager
 
 import numpy as np
 import pytest
@@ -84,6 +85,25 @@ def test_unreadable_window_gets_numbers_from_text_recognition():
     assert not obs.readable and {"查询", "导出", "打印"} <= {m.name for m in obs.marks}
     res = k.do("click", "导出")
     assert res.ok and res.how == "mouse" and w.controls[1].clicks == 1
+
+
+def test_every_picture_is_taken_behind_the_curtain():
+    k, log = Kit(form(), notepad()), []
+
+    @contextmanager
+    def curtain():
+        log.append("down")
+        yield
+        log.append("up")
+
+    k.desk._curtain, grab = curtain, k.pixels.grab
+    k.pixels.grab = lambda rect: (log.append("picture"), grab(rect))[1]
+    k.see()
+    assert log[:3] == ["down", "picture", "up"] and log.count("down") == log.count("up")
+    depth = 0
+    for x in log:
+        depth += (x == "down") - (x == "up")
+        assert x != "picture" or depth == 1
 
 
 # ------------------------------------------------------------------ clicking

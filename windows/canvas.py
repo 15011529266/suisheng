@@ -121,6 +121,11 @@ class Canvas:
             self._on_show()
         return layer.c
 
+    def step_aside(self, away: bool) -> None:
+        for layer in self._layers.values():
+            if layer.shown:
+                layer.win.withdraw() if away else layer.win.deiconify()
+
     def handles(self) -> set[int]:
         return {lk.handle(x.win) for x in self._layers.values()}
 

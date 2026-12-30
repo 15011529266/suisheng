@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -136,10 +137,12 @@ class Desk:
         camera: Camera | None = None, own_windows: Callable[[], Iterable[int]] = lambda: (), on_takeover: Callable[[Takeover], None] = lambda t: None,
         on_event: Callable[[str, dict[str, Any]], None] = lambda kind, data: None, uipi: Callable[..., tuple[bool, str]] | None = None,
         clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep, stable_s: float = 0.2,
+        curtain: Callable[[], AbstractContextManager[None]] = nullcontext,
     ) -> None:
         self.api, self.pixels, self.locator, self.reader = api, pixels, locator, reader or Reader()
         self.shield, self.camera, self.own_windows = shield or Shield(), camera or Camera(), own_windows
         self.on_event, self._uipi, self._clock, self._sleep, self.stable_s = on_event, uipi, clock, sleep, stable_s
+        self._curtain = curtain  # takes SuiSheng's own windows off the screen while a picture is taken, where Windows cannot leave them out
         self._cancel = threading.Event()
         self._held = threading.Event()
         self.monitor = TakeoverMonitor(api, on_takeover, clock=clock, own_foreground=lambda: api.foreground_hwnd() in set(own_windows()))
@@ -287,6 +290,10 @@ class Desk:
 
     def _picture(self, w: WindowInfo, rect: Rect) -> tuple[np.ndarray, list[Rect], str]:
         """Pixels of a window, rectangles in it that belong to other windows, remark."""
+        with self._curtain():
+            return self._take(w, rect)
+
+    def _take(self, w: WindowInfo, rect: Rect) -> tuple[np.ndarray, list[Rect], str]:
         above = self._covering(w.hwnd, rect)
         hidden = sum(area(clip(o.rect, rect)) for o in above)
         if hidden > 0.02 * area(rect) or w.minimized:
