@@ -304,9 +304,13 @@ class Desk:
         note = "窗口有一部分被别的窗口挡住了" if hidden > 0.05 * area(rect) else ""
         return img, [o.rect for o in above], note
 
-    def observe(self, *, local: bool = False, zoom: Rect | None = None, budget_s: float = 1.2, desktop: bool = False, pictures: bool = True) -> Observation:
-        """Look at the current window. `local` pictures stay on this computer and are not masked; `pictures=False` only reads."""
-        hwnd, note = self._choose()
+    def observe(self, *, local: bool = False, zoom: Rect | None = None, budget_s: float = 1.2, desktop: bool = False, pictures: bool = True, hwnd: int = 0) -> Observation:
+        """Look at the current window, or at `hwnd`. `local` pictures stay on this computer and are not masked; `pictures=False` only reads."""
+        note = ""
+        if not hwnd:
+            hwnd, note = self._choose()
+        elif hwnd != self.target:
+            self.target, self.typed = hwnd, ""
         if not hwnd:
             raise OSError("没有找到可以操作的窗口")
         w = self.api.info(hwnd)
@@ -716,13 +720,19 @@ class Desk:
         return ActResult(True, how="mouse", name=where.target.name)
 
     def _do_press(self, cmd: ActionCommand, _where: Located | None) -> ActResult:
+        """Keys for the window, or for one thing in it when the command names a `control`."""
         keys, vks = [str(k) for k in cmd.args.get("keys") or []], []
         for k in keys:
             hit = self.api.vk_for(k)
             if hit is None:
                 return ActResult(False, "unsupported", f"没有“{k}”这个键")
             vks += [m for m in hit[1] if m not in vks and len(keys) == 1] + [hit[0]]
+        there = self.locate(cmd.args) if "control" in cmd.args else None
+        if there is not None and there.code != "ok":
+            return ActResult(False, there.code, there.note, name=there.target.name)
         self._to_front()
+        if there is not None and there.control is not None and not self._put_focus(there.control, there.point):
+            return ActResult(False, "gone", f"光标放不到“{there.control.name or there.control.zh_type}”上", name=there.target.name)
         self.monitor.held_keys.update(vks)
         try:
             res = self.writer.press(vks, times=int(cmd.args.get("times") or 1), peer=keys[-1:] == ["enter"])
@@ -842,6 +852,16 @@ class Desk:
             self.hands.send(chord_events([VK_CONTROL, 0x41]))
             before = ""
         return _Typing(verb, "keys", focus, before=before, stream=TextStream(self.writer, kind=kind))
+
+    def _put_focus(self, c: Control, point: tuple[int, int] | None) -> bool:
+        if self._is_focused(c) or (self.background.focus(c) and self._is_focused(c)):
+            self.guard.refocus()
+            return True
+        if not c.editable or point is None:
+            return False
+        self._mouse(point)
+        self._focus_moved()
+        return True
 
     def _is_focused(self, c: Control) -> bool:
         for _ in range(4):

@@ -26,6 +26,8 @@ from ..actions.win32 import SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WindowInfo
 from ..safety.apps import BROWSER_EXES, TERMINAL_EXES, host_of
 from ..safety.gate import ALLOW, Decision, Gate, Scene
 from ..types import ActionCommand
+from ..workflows.player import Flows
+from ..workflows.script import Library
 from . import shell
 from .dictation import is_start, is_stop, sentence
 from .files import Change, FileError, FileTool, openable
@@ -98,6 +100,7 @@ class Skills:
         self.web = web or WebTools((data_dir or Path.home()) / "browser", desk)
         self.web.use(self.settings.web)
         self.office = office or Office(desk, (data_dir or Path.home()) / "backups")
+        self.flows = Flows(Library((data_dir or Path.home() / ".suisheng") / "workflows"), self)
         self.dictating = False
         self._run_command = run_command
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="skills")
@@ -133,6 +136,8 @@ class Skills:
 
         self._goal, self._ready = goal, {}
         self.office.new_task()
+        if (hit := await self._bg(self.flows.match, goal)) is not None:
+            return await self.flows.start(hit[0], hit[1], pilot, asked=hit[2])
         intent = parse(goal, voice=source == "voice")
         if intent is None:
             return None
@@ -631,7 +636,7 @@ class Skills:
     # ================================================================== tools for the model
     def prompt(self) -> str:
         help_ = TOOL_HELP.replace("{roots}", "、".join(self.files.roots()) or "（没有）")
-        return "\n\n".join([help_, *([WEB_HELP] if self.web.usable else []), *([OFFICE_HELP] if self.office.usable else [])])
+        return "\n\n".join([help_, *([WEB_HELP] if self.web.usable else []), *([OFFICE_HELP] if self.office.usable else []), *filter(None, [self.flows.prompt()])])
 
     @staticmethod
     def _key_of(name: str, params: dict[str, Any]) -> str:

@@ -280,6 +280,17 @@ class _Uia:
             el = walker.GetParentElementBuildCache(el, self.cache)
         return first
 
+    def path(self, ref: Any) -> tuple[str, ...]:
+        """Names of what a control is in, from the inside out, without the window itself."""
+        walker, out, el = self.uia.ControlViewWalker, [], ref
+        for _ in range(12):
+            el = walker.GetParentElementBuildCache(el, self.cache)
+            if not el or TYPES.get(int(el.CachedControlType)) == "window":
+                break
+            if name := (el.CachedName or "").strip()[:80]:
+                out.append(name)
+        return tuple(out[:6])
+
     def refresh(self, ref: Any) -> Control | None:
         """Read one control again; None when it is gone."""
         try:
@@ -341,6 +352,9 @@ class Locator:
 
     def refresh(self, control: Control, timeout: float = 0.4) -> Control | None:
         return self._ask(lambda u: u.refresh(control.ref), timeout) if control.ref is not None else None
+
+    def path(self, control: Control, timeout: float = 0.3) -> tuple[str, ...]:
+        return (self._ask(lambda u: u.path(control.ref), timeout) if control.ref is not None else None) or ()
 
     def act(self, job: Callable[[Any], T], timeout: float = 2.0) -> T:
         """Run a control pattern. Raises when the control refuses or does not answer."""

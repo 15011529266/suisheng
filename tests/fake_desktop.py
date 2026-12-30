@@ -43,6 +43,8 @@ class Control:
     scrolled: int = 0
     silent: int = 0  # how often it was operated without the mouse
     cls: str = ""
+    aid: str = ""
+    path: tuple[str, ...] = ()
 
 
 @dataclass
@@ -62,6 +64,7 @@ class Window:
     sent: list[str] = field(default_factory=list)
     keys: list[tuple[int, ...]] = field(default_factory=list)
     url: str = ""
+    disabled: bool = False  # a dialog of its own has to be answered first
 
 
 class FakeClipboard:
@@ -166,7 +169,8 @@ class FakeDesktop:
         return self.win(hwnd) is not None
 
     def is_enabled(self, hwnd: int) -> bool:
-        return True
+        w = self.win(hwnd)
+        return w is not None and not w.disabled
 
     def is_maximized(self, hwnd: int) -> bool:
         return False
@@ -501,7 +505,7 @@ class FakeUia:
         return uia.Control(
             _KINDS.get(c.kind, c.kind), c.name, c.rect, value="" if c.password or not c.readable or c.kind != "edit" else c.text, enabled=c.enabled,
             focused=w.focus is c and self.d.front() is w, password=c.password, selected=c.chosen, checked=c.checked if c.kind == "check" else None,
-            expanded=c.open if "expand" in can else None, can=can, hwnd=w.hwnd * 100 + w.controls.index(c) + 1, cls=c.cls, ref=FakeElement(self.d, w, c))
+            expanded=c.open if "expand" in can else None, can=can, hwnd=w.hwnd * 100 + w.controls.index(c) + 1, cls=c.cls, aid=c.aid, ref=FakeElement(self.d, w, c))
 
     def scan(self, hwnd: int, exe: str = "") -> uia.Scan:
         self.scans += 1
@@ -518,6 +522,9 @@ class FakeUia:
         w = self.d.win(self.d.root_at(x, y))
         c = next((c for c in w.controls if c.accessible and inside(c.rect, x, y)), None) if w else None
         return self._control(w, c) if w and c else None
+
+    def path(self, el: FakeElement) -> tuple[str, ...]:
+        return el.c.path
 
     def refresh(self, el: FakeElement) -> uia.Control | None:
         return self._control(el.w, el.c) if el.w in self.d.stack and el.c in el.w.controls else None

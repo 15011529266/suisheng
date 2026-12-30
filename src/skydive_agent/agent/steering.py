@@ -108,6 +108,11 @@ class SteeringQueue:
         with self._lock:
             return bool(self._now)
 
+    def wish(self) -> bool:
+        """Does the user want something else? "Go on" and "stop" have done their work already."""
+        with self._lock:
+            return any(i.kind in ("correct", "replace") for i in self._now)
+
     def next_task(self) -> Instruction | None:
         with self._lock:
             return self._later.popleft() if self._later else None

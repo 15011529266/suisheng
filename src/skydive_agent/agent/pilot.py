@@ -25,6 +25,7 @@ from ..llm.router import ONE_STEP, Crew, simple
 from ..safety.apps import TERMINAL_EXES, stricter
 from ..safety.gate import READ_ONLY, Decision, Gate, Scene, Target, describe, sensitivity
 from ..types import ActionCommand
+from ..workflows.trail import Trace
 from .ahead import MAX_AHEAD, to_command
 from .dialogue import GUIDE_RULE, PLAN_RULE, Dialogue, system_prompt
 from .progress import EFFECT, POINTER, Step, Verdict, judge, may_repeat, signature
@@ -165,6 +166,10 @@ class Pilot:
         self._times: dict[str, float] = {}
         self._share_out(None)
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
+        self.trail: list[Trace] = []  # what was done in this task, to do it again without a model
+        self.scripted = False  # the user has agreed to a whole routine, its steps need no plan of their own
+        self.has_model: Callable[[], bool] = lambda: True
+        self._quiet = False
         desk.monitor.on_takeover = self._taken_from_thread
 
     # ================================================================== what the outside calls (event loop thread)
@@ -346,6 +351,7 @@ class Pilot:
 
     async def _run(self, goal: str, source: str) -> None:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
+        self.trail, self.scripted, self._quiet = [], False, False
         self.gate.new_task()
         self._share_out(None)
         await self.do(self.desk.begin_task)
@@ -407,7 +413,7 @@ class Pilot:
         if mode == "guide":
             w = self.desk.api.info(self.desk.target) if self.desk.target and self.settings.mode != "guide" else None
             return Outcome("failed", (f"“{app_name(w)}”设成了只引导" if w else "现在是画圈引导模式") + "，我不动手。需要的话先切到接管模式")
-        if mode == "plan" or (every and self.gate.level == "every"):
+        if (mode == "plan" and not self.scripted) or (every and self.gate.level == "every"):
             pick = await self.choose(Card("plan", "要执行吗？", lines=(what,), options=(("all", "执行"), ("no", "取消"))))
             if pick != "all":
                 return Outcome("stopped", "没有执行")
@@ -421,7 +427,7 @@ class Pilot:
         """
         obs = self.desk.obs
         mode = self.mode(obs)
-        if mode == "guide" or (mode == "plan" and not literal):
+        if mode == "guide" or (mode == "plan" and not literal and not self.scripted):
             where, scene = await self.hands(self.desk.locate, cmd.args), await self.hands(self.desk.scene)
             # When the gate is going to ask anyway, that one card is enough.
             if mode == "guide" or self.gate.decide(cmd, where.target, scene).allowed:
@@ -433,13 +439,53 @@ class Pilot:
         state = "done" if step.ok else "stopped" if step.note == REFUSED else "failed"
         return Outcome(state, step.note), step.result.code if step.result else ""
 
+    # ------------------------------------------------------------------ for saved routines
+    async def clear(self) -> None:
+        """Go on only when nothing stands in the way: not paused, nobody speaking. Raises when the user wants to stop."""
+        await self._clear_to_go()
+
+    async def follow(self, cmd: ActionCommand) -> Step:
+        """One step the user has agreed to as part of a routine. Sensitive ones are still confirmed."""
+        self._plan = PlanGuard((), all=True)
+        self._before = None
+        return await self._perform(cmd, self.desk.obs)
+
+    async def settled(self, step: Step) -> None:
+        await self._settle(step)
+
+    async def watch(self, rect: Rect) -> None:
+        """Wait until the user has clicked there."""
+        await self._watch_user(rect)
+        self._remark = ""
+
+    async def work(self, goal: str, lines: tuple[str, ...] = (), *, quiet: bool = False) -> Outcome:
+        """Let the model do something. `lines` is a plan the user has agreed to."""
+        self._quiet = quiet
+        try:
+            return await self._work(goal, PlanGuard(lines) if lines else None)
+        finally:
+            self._quiet, self._remark = False, ""
+
+    async def question(self, text: str) -> str:
+        """Ask for something in words and wait for the answer."""
+        self.ui.ask(text)
+        self.ui.state("asking", text)
+        self.desk.monitor.disarm()
+        self._news.clear()
+        try:
+            await asyncio.wait_for(self._news.wait(), self.settings.answer_limit_s)
+        except TimeoutError:
+            raise Stopped("没有等到回答，先停下了") from None
+        await self._clear_to_go()
+        return next((i.text for i in reversed(self.queue.drain()) if i.kind in ("correct", "replace")), "")
+
     # ------------------------------------------------------------------ the loop
-    async def _work(self, goal: str) -> Outcome:
+    async def _work(self, goal: str, plan: PlanGuard | None = None) -> Outcome:
         self._model()  # raises when none is set up
         team = self._crew()
         self._share_out(team if team is not None and team.helper is not None else None)
         self._local = self._team is not None and simple(goal)
-        self._plan, self._guide_once = None, asks_where(goal)
+        self._plan, self._guide_once = plan, plan is None and asks_where(goal)
         talk = self._talk = Dialogue(goal, "", tuple(self.past))
         tools, rules = self.skills.prompt() if self.skills else "", {}
         last: Observation | None = None
@@ -613,7 +659,7 @@ class Pilot:
         return bool(who.local) and (self._team is None or self._private)
 
     def _finish(self, text: str, state: str) -> Outcome:
-        if text:
+        if text and not self._quiet:
             self.ui.say(text)
         return Outcome(state, text)
 
@@ -845,6 +891,8 @@ class Pilot:
             return TurnEnd(verb, text)
         if verb == "annotate" or (mode == "guide" and verb in POINTER):
             return await self._annotate(cmd, rings)
+        if verb == "tool" and cmd.args.get("name") == "flow" and self.skills is not None:
+            return await self._flow(cmd, obs)
         if verb == "zoom_in":
             box = await self.do(self.desk.zoom_box, cmd.args)
             self._raw.append(cmd.raw)
@@ -854,6 +902,18 @@ class Pilot:
             if popped := await self.do(self.desk.surprise):
                 return self._note(Step(cmd, describe(cmd, Target(), Scene()), False, popped), cmd.raw)
         return self._note(await self._perform(cmd, obs), cmd.raw)
+
+    async def _flow(self, cmd: ActionCommand, obs: Observation) -> TurnEnd:
+        """A saved routine as one step of the model. Afterwards the screen looks different, so the turn ends here."""
+        plan, name = self._plan, str((cmd.args.get("params") or {}).get("name") or "")
+        if blocked := self.gate.mode_block(cmd, self.mode(obs), approved=plan is not None):
+            return self._note(Step(cmd, f"运行流程“{name}”", False, blocked), cmd.raw)
+        try:
+            ok, text = await self.skills.flows.inside(dict(cmd.args.get("params") or {}), self)
+        finally:
+            self._plan, self._before = plan, None
+        end = self._note(Step(cmd, f"运行流程“{name}”", ok, text), cmd.raw)
+        return end if end.kind else TurnEnd("flow")
 
     async def _between(self) -> None:
         """A short look between two steps of a batch."""
@@ -873,6 +933,7 @@ class Pilot:
         if where.code in ("gone", "changed", "mismatch"):
             return Step(cmd, text, False, where.note)
         self.ui.state("acting", text)
+        mark = await self.do(self._mark, cmd, where)
         if self._before is None or cmd.verb not in NO_WINDOW:
             self._before = await self.do(self.desk.before_step)
         if cmd.verb in ("open_app", "open_url", "tool", "run_shell"):
@@ -881,7 +942,22 @@ class Pilot:
             res, note = await self.do(self.desk.act, cmd, where if where.code != "none" else None), ""
         if self._interrupt.is_set() and not res.ok:
             raise Interrupted
+        if res.ok:
+            self.trail.append(replace(mark, note=note))
         return Step(cmd, text, res.ok, note or res.note, res, decision.category if decision else "")
+
+    def _mark(self, cmd: ActionCommand, where: Located) -> Trace:
+        """Where a step happens, so that it can be repeated later. Taken before it changes anything."""
+        desk, c, end = self.desk, where.control, None
+        if cmd.verb in NO_WINDOW or not desk.target:
+            return Trace(cmd, desk.api.info(desk.target))
+        if cmd.verb == "drag":
+            c, end = desk.locate(cmd.args.get("from") or {}).control, desk.locate(cmd.args.get("to") or {}).control
+        elif c is None and cmd.verb in ("press", "type", "fill"):
+            c = desk.locator.focused()
+        controls = desk.obs.controls if desk.obs is not None else ()
+        double = c is not None and sum(x.type == c.type and x.name == c.name for x in controls) > 1
+        return Trace(cmd, desk.api.info(desk.target), desk.obs.url if desk.obs is not None else "", c, controls, desk.locator.path(c) if c is not None and double else (), end)
 
     async def _permit(self, cmd: ActionCommand, where: Located, scene: Scene, obs: Observation) -> tuple[str, Decision | None]:
         """Mode, plan and confirmation. Returns a reason when the action must not happen."""
@@ -934,6 +1010,7 @@ class Pilot:
             if self.gate.level == "every" or exe in TERMINAL_EXES or (self._plan is not None and mode == "plan") or self.gate.mode_block(ev.cmd, self.mode(obs), approved=self._plan is not None):
                 return text, TurnEnd()  # has to be judged as a whole
             where = await self.do(self.desk.locate, ev.cmd.args)
+            text.mark = await self.do(self._mark, ev.cmd, where)
             self._before = await self.do(self.desk.before_step)
             self.ui.state("acting", "输入文字")
             begun = await self.do(self.desk.type_begin, ev.cmd.verb, ev.cmd.args, where)
@@ -950,7 +1027,10 @@ class Pilot:
             return text, TurnEnd()
         assert ev.cmd is not None
         if text.live:
-            return None, self._typed(ev.cmd, await self.do(self.desk.type_end))
+            res = await self.do(self.desk.type_end)
+            if res.ok and text.mark is not None:
+                self.trail.append(replace(text.mark, cmd=ev.cmd))
+            return None, self._typed(ev.cmd, res)
         return None, self._note(await self._perform(ev.cmd, obs), ev.cmd.raw)
 
     def _typed(self, cmd: ActionCommand, res: ActResult) -> TurnEnd:
@@ -1048,6 +1128,7 @@ class Pilot:
 class _Text:
     cmd: ActionCommand
     live: bool = False
+    mark: Trace | None = None
     parts: list[str] = field(default_factory=list)
 
 
