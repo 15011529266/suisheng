@@ -143,7 +143,7 @@ def test_drawings_and_bar_are_not_in_pictures(stage):
 
     def shot() -> dict[str, np.ndarray]:
         out = {"gdi": Gdi().grab(area)}
-        for name in ("dxgi", "winrt"):
+        for name in ("dxgi", "winrt"):  # the second one is what programs that record the screen use
             try:
                 cam = Dxgi(name)
                 end = time.monotonic() + 2

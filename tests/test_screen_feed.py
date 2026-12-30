@@ -138,12 +138,13 @@ def test_a_capture_that_ended_the_program_is_skipped_next_time(tmp_path, monkeyp
     from skydive_agent.actions import screen_feed as sf
 
     made: list[str] = []
+    deadly = True
 
     class Camera:
         def __init__(self, backend: str) -> None:
             made.append(backend)
             assert (tmp_path / f"capture-{backend}.trying").exists(), "the note comes before the risk"
-            if backend == "dxgi":
+            if deadly:
                 raise KeyboardInterrupt  # stands for a crash: nothing below runs normally
 
         def grab(self, rect):
@@ -160,9 +161,8 @@ def test_a_capture_that_ended_the_program_is_skipped_next_time(tmp_path, monkeyp
         sf.Grabber(notes=tmp_path).warm_up()
     (tmp_path / "capture-dxgi.trying").write_text("")  # a real crash leaves it behind
     made.clear()
-    assert sf.Grabber(notes=tmp_path).warm_up() == "winrt"
-    assert made == ["winrt"]
-    assert not (tmp_path / "capture-winrt.trying").exists()
+    assert sf.Grabber(notes=tmp_path).warm_up() == "gdi"
+    assert made == []
 
     old = time.time() - 8 * 86400
     os.utime(tmp_path / "capture-dxgi.trying", (old, old))
@@ -170,6 +170,11 @@ def test_a_capture_that_ended_the_program_is_skipped_next_time(tmp_path, monkeyp
     with pytest.raises(KeyboardInterrupt):
         sf.Grabber(notes=tmp_path).warm_up()
     assert made == ["dxgi"], "after a week it gets another chance"
+
+    deadly = False
+    (tmp_path / "capture-dxgi.trying").unlink(missing_ok=True)
+    assert sf.Grabber(notes=tmp_path).warm_up() == "dxgi"
+    assert not (tmp_path / "capture-dxgi.trying").exists()
 
 
 def test_an_ordinary_failure_leaves_no_note(tmp_path, monkeypatch):

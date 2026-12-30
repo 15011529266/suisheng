@@ -1,7 +1,7 @@
 """Screen pixels, fast: grab, notice changes, and tell when the picture has settled.
 
 `Grabber` returns BGRA arrays in physical pixels. It uses DXGI duplication (dxcam) where possible,
-then Windows Graphics Capture, then plain GDI. A window that is covered by others is copied on its own.
+and plain GDI otherwise. A window that is covered by others is copied on its own.
 `SettleDetector` is pure logic: it decides from a series of pictures whether anything changed, whether
 the change is over, and which parts never stop moving (video, spinners, a blinking caret).
 """
@@ -325,9 +325,13 @@ class Trials:
 
 
 class Grabber:
-    """Picks the fastest capture that works on this computer and falls back when it stops working."""
+    """Picks the fastest capture that works on this computer and falls back when it stops working.
 
-    ORDER = ("dxgi", "winrt", "gdi")
+    Windows Graphics Capture is left out on purpose. It keeps only two pictures, so the first one after a pause shows
+    the screen as it was when the pause began. It is no faster than GDI, and it draws a yellow frame around the screen.
+    """
+
+    ORDER = ("dxgi", "gdi")
 
     def __init__(self, prefer: str = "", notes: Path | None = None) -> None:
         if sys.platform != "win32":

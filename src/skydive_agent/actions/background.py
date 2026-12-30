@@ -76,6 +76,12 @@ class Background:
         """Replace the whole content of an input box. The caller reads it back to be sure."""
         if c.ref is None or not c.enabled:
             return False
+        crlf = text.replace("\r\n", "\n").replace("\n", "\r\n")
+        if self._classic(c) and not c.readonly and self.api.message(c.hwnd, EM_SETSEL, 0, -1) is not None:
+            # As if it had been typed over: the program hears of the change. A box with several lines keeps quiet
+            # about a text that is set in one of the ways below, and its "Save" button would stay grey.
+            if self.api.message_text(c.hwnd, EM_REPLACESEL, 1, crlf) is not None:
+                return True
         if "value" in c.can:
             def job(u: Any) -> bool:
                 u.pattern(c.ref, PAT_VALUE, "IUIAutomationValuePattern").SetValue(text)
@@ -86,10 +92,12 @@ class Background:
                     return True
             except Exception:  # noqa: BLE001
                 pass
-        if c.hwnd and c.cls.lower().startswith(("edit", "richedit", "windowsforms10.edit", "windowsforms10.richedit")):
-            crlf = text.replace("\r\n", "\n").replace("\n", "\r\n")
-            return self.api.message_text(c.hwnd, WM_SETTEXT, 0, crlf) is not None
-        return False
+        return self._classic(c) and self.api.message_text(c.hwnd, WM_SETTEXT, 0, crlf) is not None
+
+    @staticmethod
+    def _classic(c: Control) -> bool:
+        """An edit box of Windows itself, which can be talked to with messages."""
+        return bool(c.hwnd) and c.cls.lower().startswith(("edit", "richedit", "windowsforms10.edit", "windowsforms10.richedit"))
 
     def select_all(self, c: Control) -> bool:
         """Select what is in a text box. Older programs do not know Ctrl+A in a box with several lines."""
@@ -107,7 +115,7 @@ class Background:
 
     def append_text(self, c: Control, text: str) -> bool:
         """Insert at the caret of a classic edit box without focusing it."""
-        if not c.hwnd or not c.cls.lower().startswith(("edit", "richedit", "windowsforms10.edit", "windowsforms10.richedit")):
+        if not self._classic(c):
             return False
         crlf = text.replace("\r\n", "\n").replace("\n", "\r\n")
         return self.api.message_text(c.hwnd, EM_REPLACESEL, 1, crlf) is not None

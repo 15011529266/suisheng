@@ -360,7 +360,7 @@ def test_every_way_to_capture_shows_the_same_screen(real, form):
     rect = r.api.info(f.hwnd).rect
     with mss.MSS() as sct:
         want = np.asarray(sct.grab(dict(left=rect[0], top=rect[1], width=rect[2] - rect[0], height=rect[3] - rect[1])))[..., :3].astype(int)
-    for name, make in (("gdi", Gdi), ("dxgi", lambda: Dxgi("dxgi")), ("winrt", lambda: Dxgi("winrt"))):
+    for name, make in (("gdi", Gdi), ("dxgi", lambda: Dxgi("dxgi"))):
         try:
             cam = make()
             got = until(lambda: cam.grab(rect), 3)

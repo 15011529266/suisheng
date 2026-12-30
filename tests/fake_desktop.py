@@ -39,6 +39,7 @@ class Control:
     accepts_value: bool = True
     slow: int = 0  # letters that appear between two looks, 0: all at once
     shown: int = 0
+    told: int = 0  # how often the program heard of a change that did not come from the keyboard
     cut: int = 0  # the program tells no more letters than this
     checked: bool = False
     chosen: bool = False
@@ -224,8 +225,18 @@ class FakeDesktop:
         if w is None or not 0 < hwnd % 100 <= len(w.controls):
             return None
         c, plain = w.controls[hwnd % 100 - 1], text.replace("\r\n", "\n")
-        c.text = plain if msg == 0x0C else c.text + plain
+        c.text = plain if msg == 0x0C or c.selected_all else c.text + plain
+        c.selected_all = False
+        c.told += 1 if msg == 0xC2 else 0
         return 1
+
+    def message(self, hwnd: int, msg: int, wparam: int = 0, lparam: int = 0) -> int | None:
+        w = self.win(hwnd // 100)
+        if w is None or not 0 < hwnd % 100 <= len(w.controls):
+            return None
+        if msg == 0xB1:  # EM_SETSEL
+            w.controls[hwnd % 100 - 1].selected_all = (wparam, lparam) == (0, -1)
+        return 0
 
     def close(self, hwnd: int) -> None:
         self.closed.append(hwnd)

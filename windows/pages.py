@@ -27,7 +27,7 @@ from skydive_agent.llm.catalog import VENDORS, ModelSettings
 from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
 from skydive_agent.skills.outside import ConfigError, host_of, read_config
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 TABS = (("model", "模型"), ("voice", "语音"), ("work", "操作"), ("outside", "工具"), ("privacy", "隐私"), ("about", "关于"))
 SHORT = {"qwen": "通义千问", "doubao": "豆包", "deepseek": "DeepSeek", "kimi": "Kimi", "claude": "Claude", "chatgpt": "ChatGPT", "openai": "OpenAI", "ollama": "本地模型", "custom": "其他接口"}
 LIMITS = (("0", "不限"), ("50000", "5 万"), ("100000", "10 万"), ("200000", "20 万"), ("500000", "50 万"))

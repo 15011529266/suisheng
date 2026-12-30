@@ -234,6 +234,17 @@ def test_fill_works_while_the_user_types_elsewhere():
     assert k.d.foreground_hwnd() == 10 and not k.d.calls
 
 
+@pytest.mark.parametrize("text", ["新的一行\n第二行", ""])
+def test_a_program_hears_that_its_box_was_filled(text):
+    k = Kit(form(), notepad())
+    box = k.control("正文")
+    box.cls, box.text, box.patterns = "WindowsForms10.EDIT.app.0.1", "旧的内容", {"value"}
+    k.see()
+    k.d.activate(10)
+    res = k.do("fill", "正文", text=text)
+    assert res.ok and res.how == "value" and box.text == text and box.told >= 1 and not k.d.calls
+
+
 def test_fill_falls_back_to_the_keyboard():
     k = Kit(form())
     k.see()
