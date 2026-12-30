@@ -142,10 +142,12 @@ _WHERE = _full(r"(.{1,30}?)\s*(?:这个)?(?:按钮|选项|功能|图标|菜单|�
 _CLICK = _full(
     r"(双击|右键(?:点击|单击|点)?|右击|点击|点选|单击|点一?下|点|按一?下|按|选择|选中|勾选|double click|right click|click(?: on)?|press|tap)\s*(?:那个|这个|屏幕上的?)?\s*"
     r"(.{1,30}?)\s*(?:这个|那个)?(?:按钮|选项|图标|菜单|链接|标签页?|复选框|button|link)?")
+_IN_ORDER = re.compile(r"^按(?:照)?.+(?:排(?:序|列|好|一下)?|分(?:组|类|开|成.{1,4})|筛选|汇总|归类|整理|统计|命名|计算)$")  # "按日期排" is about a table, not a button
 _NUMBERED = _full(r"(双击|右键(?:点击|单击|点)?|右击|点击|点选|单击|点一?下|点|按一?下|选择|选|click)?\s*(?:编号|号码|@|#|number )?\s*([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*号?")
 
 _CHAT = re.compile(
-    r"(?:用微信|在微信(?:上|里)?|微信上?)?(?:给|跟|向)(?P<who>[^，,。：:\"“]{1,20}?)(?:的?微信)?(?:发(?:送)?(?:一?条|个|一个)?(?:微信(?:消息)?|消息|信息|讯息)?(?:说|告诉(?:他|她|对方)?|内容(?:是|为)?)?|说(?:一声|一下)?|微信(?:说|留言))[：:，, ]*(?P<what>\S.*)", re.S)
+    r"(?:用微信|在微信(?:上|里)?|微信上?)?(?:给|跟|向)(?P<who>[^，,。：:\"“]{1,20}?)(?:的?微信)?(?:发(?:送)?(?:一?条|个|一个)?(?:微信(?:消息)?|消息|信息|讯息)?(?:说|告诉(?:他|她|对方)?|内容(?:是|为)?)?|说(?!法|明(?![天早晚年日后儿晨午]))(?:一声|一下)?|微信(?:说|留言))[：:，, ]*(?P<what>\S.*)", re.S)
+_WORK = re.compile(r"写|邮件|短信|电话|文档|表格|幻灯片|文件夹|生成|准备|整理|(?:加|做|画|建|插入|填|列|算)(?:上|好|个|一|几|张|份|条|列|行)")  # "给小李写封邮件说…" is a job, not a message
 _NOT_WHO = re.compile(r"^(?:我|你|他|她|它|我们|你们|他们|她们|大家|别人|对方|人家|咱们?|电脑|这个|那个|文件|图片)$")
 _NOT_WHAT = re.compile(r"^(?:邮件|短信|电子邮件|e-?mail|文件|图片|照片|截图|视频|语音|位置|定位|红包|转账|表情包?|链接|名片|附件|通知|公告|朋友圈|微博|qq消息|钉钉|飞书|个|一个|一下|过去|一份|一张|这个|那个|刚才|昨天的|今天的(?:文件|图片|照片))", re.I)
 
@@ -223,7 +225,7 @@ def parse(text: str, *, voice: bool = False) -> Intent | None:
         return Intent("type", _as_said(content) if voice else content)
     if m := _CHAT.fullmatch(body):
         who, what = m.group("who").strip(), m.group("what").strip()
-        if not _NOT_WHO.match(who) and not _NOT_WHAT.match(what):
+        if not _NOT_WHO.match(who) and not _WORK.search(who) and not _NOT_WHAT.match(what):
             quoted = re.fullmatch(r"[“\"「](.*)[”\"」]", what, re.S)
             what = quoted.group(1) if quoted else what
             return Intent("chat", who, more=_as_said(what) if voice else what)
@@ -294,7 +296,7 @@ def _match(s: str) -> Intent | None:
         return Intent("open", m.group(1).strip("“”\"' "))
     if m := _CLOSE.fullmatch(s):
         return Intent("close", m.group(1).strip("“”\"' "))
-    if m := _CLICK.fullmatch(s):
+    if (m := _CLICK.fullmatch(s)) and not _IN_ORDER.match(s):
         return Intent("click", m.group(2).strip("“”\"' "), more=_click_kind(m.group(1)))
     return None
 

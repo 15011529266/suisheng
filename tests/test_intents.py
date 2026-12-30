@@ -113,3 +113,19 @@ def test_addresses():
 
 def test_settings_pages_are_plain_names():
     assert all(v.replace("-", "").isalnum() for v in SETTINGS.values())
+
+
+@pytest.mark.parametrize("text", ["给小李写封邮件说明天开会", "给张三说明一下这个表怎么用", "给这份表格加一列说明", "给第一行加一个标题说明", "按日期从新到旧排", "按金额排序", "按部门分组", "按类型把文件分类",
+                                  "算一下技术部的合计", "E 列填上单价乘数量", "只看市场部", "把甲方都换成买方", "去 12306 官网查一下退票规则", "把这份名单填到报名网页里", "把这个表格按日期排序", "截图发给小李"])
+def test_a_job_is_not_mistaken_for_a_shortcut(text):
+    assert parse(text) is None
+
+
+@pytest.mark.parametrize("text, who, what", [("给小李说明天开会", "小李", "明天开会"), ("给小王发微信说资料发你了", "小王", "资料发你了"), ("跟老板说一声我请假", "老板", "我请假"), ("给妈妈说我晚点回", "妈妈", "我晚点回")])
+def test_a_message_is_still_a_message(text, who, what):
+    hit = parse(text)
+    assert (hit.kind, hit.arg, hit.more) == ("chat", who, what)
+
+
+def test_buttons_with_such_names_can_be_pressed():
+    assert [(parse(t).kind, parse(t).arg) for t in ("按排序", "点按日期排序", "按保存")] == [("click", "排序"), ("click", "按日期排序"), ("click", "保存")]
