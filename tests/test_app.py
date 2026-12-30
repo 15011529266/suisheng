@@ -20,7 +20,7 @@ from skydive_agent.app.engine import Engine, Parts
 from skydive_agent.app.log import LogFile, clean
 from skydive_agent.app.settings import Settings, Store, VendorChoice
 from skydive_agent.app.speaker import Speaker
-from skydive_agent.app.voice import FRAME, FRAME_MS, Listener, MicError, Microphone, fix_words, goes_on, is_echo, is_noise, resample
+from skydive_agent.app.voice import FRAME, FRAME_MS, Listener, MicError, Microphone, called, fix_words, goes_on, is_echo, is_noise, lesson, resample
 from skydive_agent.llm.errors import ModelError
 
 
@@ -525,9 +525,36 @@ def test_always_listening_stays_on(program):
     assert p.mic.is_open
 
 
+@pytest.mark.parametrize("text, rest", [
+    ("随声，打开微信", "打开微信"), ("随身打开微信", "打开微信"), ("随声总结一下这个网页", "总结一下这个网页"), ("随声。", ""), ("随声随声，几点了", "几点了"), ("水声，几点了", "几点了"), ("水声把音量调大", "把音量调大"),
+    ("嘿，随声，静音", "静音"), ("黑随生，今天星期几？", "今天星期几？"), ("你好，随声", ""),
+    ("谁生气了？", None), ("水声很大，听不清楚。", None), ("随身带伞了吗", None), ("随便打开一个", None), ("随生活习惯改变", None), ("随声附和", None), ("声音调大", None), ("学生们都放学了", None), ("", None),
+])
+def test_what_counts_as_its_name(text, rest):
+    assert called(text) == rest
+
+
+@pytest.mark.parametrize("heard, meant, known, word", [
+    ("打开威信。", "打开微信", ["微信"], "微信"), ("给张山发消息说好", "给张珊发消息说好", [], "张珊"), ("给章三发消息", "给张三发消息", [], "张三"), ("打开丁丁", "打开钉钉", [], "钉钉"),
+    ("明天开会", "后天开会", [], ""), ("把他删掉", "把它删掉", [], ""), ("打开微信", "关掉微信", ["微信"], ""), ("打开微信", "打开微信", ["微信"], ""),
+])
+def test_what_is_learned_from_a_correction(heard, meant, known, word):
+    assert lesson(heard, meant, known) == word
+
+
 def _quiet(p, ms):
     for _ in range(ms // FRAME_MS):
         p.engine._audio_in(b"\0" * FRAME)
+
+
+@pytest.mark.parametrize("text, rest", [
+    ("随手打开微信。", "打开微信。"), ("随时把音量调大一点。", "把音量调大一点。"), ("随上，音量调到三十，然后打开微信", "音量调到三十，然后打开微信"),
+    ("黑随上今天星期几。", "今天星期几。"), ("随手把门关上。", None), ("随手关灯", None), ("随时都可以过来。", None), ("随手打开窗户通通风", None), ("随后打开微信", None), ("随便打开微信", None),
+])
+def test_a_near_miss_of_the_name_counts_only_with_a_known_order(program, text, rest):
+    p = program(settings=Settings(listen="wake"))
+    p.engine._for_us = False
+    assert p.engine._meant(text) == rest
 
 
 def test_only_the_name_wakes_it(program):

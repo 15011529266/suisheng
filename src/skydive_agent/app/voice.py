@@ -59,18 +59,31 @@ def fix_words(text: str, words: Iterable[str]) -> str:
 
 
 # Whoever speaks to the program begins with its name. The recognizer writes it in several ways that sound the same.
-_CALL = re.compile(r"^(?:(?:嗨|嘿|喂|哎|诶|你好|hi|hey|hello)[，,。 ]*)?([\u4e00-\u9fff]{2})(?:[，,。！!？?、 ]*([\u4e00-\u9fff]{2})(?=[，,。！!？?、 ]|$))?[，,。！!？?、 ]*", re.I)
+_HEY = r"^(?:(?:[嗨嘿黑海喂为唯诶哎唉爱非飞]|你好|hi|hey|hello)[，,。 ]*)?"
+_CALL = re.compile(_HEY + r"([\u4e00-\u9fff]{2})(?:[，,。！!？?、 ]*([\u4e00-\u9fff]{2})(?=[，,。！!？?、 ]|$))?", re.I)
+_ORDER = re.compile(r"^(?:请|帮|给|把|将|打开|关|开|启动|退出|切|换|输入|点|按|双击|搜|查|找|看|听|读|说|写|放|播|暂停|继续|停|取消|再|音量|亮度|屏幕|静音|声音|截|锁|最[大小]|全选|复制|粘贴|撤销|保存|新建|删|发|运行|显示|隐藏|回到?|上一|下一|往|向|调|现在|今天|明天|几点|你|我|总结|翻译|整理|告诉|记|算|提醒|用|去|下载|安装|检查|更新|填|选|移|排|改|做|来)")
+_AFTER_SHENG = "活日产态病长命育意存气成物动肖词字人理"  # 生活, 生日, …: the second character belongs to these, not to the name
 
 
 def called(text: str) -> str | None:
     """What was said after "随声"; "" when that was all, None when nobody has called."""
     s = (text or "").strip()
     m = _CALL.match(s)
-    if m is None or soft(pinyin(m.group(1))) != _NAME:
+    if m is None or soft(first := pinyin(m.group(1))) != _NAME:
         return None
     twice = m.group(2) is not None and soft(pinyin(m.group(2))) == _NAME
-    rest = s[m.end() if twice else m.end(1) :].lstrip("，,。！!？?、 ")
+    rest = s[m.end() if twice else m.end(1) :]
+    if not twice and rest and rest[0] not in "，,。！!？?、 ":  # "谁生气了", "水声很大", "随身带伞": other words that begin in a similar way
+        if rest[0] in _AFTER_SHENG and m.group(1) != "随声" or rest.startswith("附和") or first != ("sui", "sheng") and not _ORDER.match(rest):
+            return None
+    rest = rest.lstrip("，,。！!？?、 ")
     return rest if rest.strip(_EDGE) else ""
+
+
+def nearly_called(text: str) -> str:
+    """What was said after "随手", "随时" and the like, which "随声" is taken for now and then. It counts only when it is an order this program knows."""
+    m = re.match(_HEY + r"随([\u4e00-\u9fff])[，,。 ]*(.{2,})$", (text or "").strip(), re.I)
+    return m.group(2) if m and pinyin(m.group(1))[0].startswith("sh") else ""
 
 
 _NAME = soft(pinyin("随声"))

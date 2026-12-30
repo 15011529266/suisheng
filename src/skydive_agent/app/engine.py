@@ -62,7 +62,7 @@ from ..llm.router import Crew
 from ..safety.gate import Gate
 from ..safety.privacy import Sent, Shield
 from ..skills.dictation import is_start, is_stop
-from ..skills.intents import parse
+from ..skills.intents import chain, parse
 from ..skills.outside import Outside, State
 from ..skills.router import Skills
 from ..skills.sites import SITES, find_site
@@ -76,7 +76,7 @@ from .hotkey import Hotkey
 from .settings import HOTKEYS, MODES, Settings, Store
 from .speaker import Speaker, chime
 from .update import EVERY_S, FIRST_LOOK_S, News, Release, UpdateError, Updater
-from .voice import Listener, MicError, Microphone, called, lesson
+from .voice import Listener, MicError, Microphone, called, lesson, nearly_called
 
 HOLD_S = 0.35  # a key held longer than this is "hold to talk"
 IDLE_MS = 8000  # with nothing said for this long the microphone is released
@@ -1113,9 +1113,17 @@ class Engine(PilotUI):
         if self.settings.listen != "wake" or _UPDATE.match(tidy(text)):
             return text
         rest = called(text)
+        if rest is None and (order := nearly_called(text)) and self._knows(order):
+            return order
         if rest is None and (self._for_us or (self.pilot.busy and classify(text)[0] in ("stop", "pause"))):
             return text
         return rest
+
+    def _knows(self, order: str) -> bool:
+        """Something this computer does without a model."""
+        several = chain(order, voice=True)
+        i = several.steps[0][1] if several is not None and several.steps else parse(order, voice=True)
+        return i is not None and i.kind != "type" and (i.kind != "open" or i.arg in self._names())
 
     def _partly(self, text: str) -> None:
         """The words so far."""
