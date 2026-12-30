@@ -172,6 +172,11 @@ def test_tabs(tmp_path):
     assert "日常浏览器" in ui.cards[0].title and "没有做" in m.requests[1].turns[0].result
 
 
+def test_yes_for_this_task_holds_for_this_task(tmp_path):
+    _, fake, ui, m = task(tmp_path, 'tool web_tabs {}', 'tool web_tabs {}', 'tool web_tabs {"to":1}', 'done ""', 'done ""', answers=["task"], web="daily")
+    assert len(ui.cards) == 1 and "换到“订单”" in m.requests[3].turns[2].result
+
+
 def test_the_user_gets_the_window_back(tmp_path):
     kit, fake, pilot, ui, m = setup(tmp_path, 'tool web_open {"url":"https://shop.example.com"}', 'done ""', 'done ""')
     came = fake.open

@@ -19,7 +19,7 @@ _TITLES = {
     "send": "要发送吗？", "pay": "要付款吗？", "delete": "要删除吗？", "submit": "要提交吗？", "install": "要安装或运行吗？", "account": "要改动账号吗？",
     "share": "要分享出去吗？", "shell": "要运行这条命令吗？", "unknown": "要点这个位置吗？", "tool": "要使用这个工具吗？", "step": "要执行这一步吗？",
     "offplan": "这一步不在计划里，要执行吗？", "files": "要改动这些文件吗？", "process": "要结束这个程序吗？", "url": "要打开这个网址吗？", "clipboard": "可以让 AI 看剪贴板里的内容吗？",
-    "tabs": "可以让 AI 看你日常浏览器里打开的网页吗？",
+    "tabs": "可以让 AI 看你日常浏览器里打开的网页吗？", "office": "要改这个文件吗？",
 }
 
 # Order matters: the most serious meaning wins.
@@ -87,6 +87,7 @@ class Decision:
     button_only: bool = False  # voice and Enter must not approve this
     rememberable: bool = False  # "allow for the rest of this task" may be offered
     lines: tuple[str, ...] = ()  # what exactly would happen, one line each
+    scope: str | None = None  # what "for the rest of this task" is limited to: a program, a site, a file
 
     @property
     def allowed(self) -> bool:
@@ -113,7 +114,7 @@ class Gate:
         if f"{category}|{scene.exe}" in self.remembered and category not in ALWAYS_ASK:
             return ALLOW
         return Decision("ask", category, title or _TITLES[category], detail, button_only=category in ALWAYS_ASK,
-                        rememberable=category in ("unknown", "step", "tool", "clipboard", "tabs"), lines=lines)
+                        rememberable=category in ("unknown", "step", "tool", "clipboard", "tabs", "office"), lines=lines, scope=scene.exe)
 
     # -- modes
     def mode_block(self, cmd: ActionCommand, mode: str, *, approved: bool = False) -> str:

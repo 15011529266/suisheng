@@ -912,7 +912,7 @@ class Pilot:
         options = (("yes", "允许"), *((("task", "这次任务里都允许"),) if decision.rememberable else ()), ("no", "拒绝"))
         pick = await self.choose(Card("confirm", decision.title, decision.detail, decision.lines, options, decision.button_only, 180 if decision.lines else 60, code=decision.category == "shell"))
         if pick == "task":
-            self.gate.remember(decision.category, scene)
+            self.gate.remember(decision.category, scene if decision.scope is None else Scene(exe=decision.scope))
         return pick in ("yes", "task")
 
     async def choose(self, card: Card) -> str:

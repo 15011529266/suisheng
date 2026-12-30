@@ -30,6 +30,9 @@ from . import shell
 from .dictation import is_start, is_stop, sentence
 from .files import Change, FileError, FileTool, openable
 from .intents import FOLDERS, Intent, parse
+from .office import HELP as OFFICE_HELP
+from .office import NAMES as OFFICE_NAMES
+from .office import Office
 from .programs import Programs, Start
 from .sites import SITES, find_site, safe_url, search_url, spoken_domain
 from .sound import alike
@@ -87,13 +90,14 @@ class ToolResult:
 
 class Skills:
     def __init__(self, desk: Desk, *, system: WinSys | None = None, board: Any = None, settings: SkillSettings | None = None, data_dir: Path | None = None,
-                 run_command: Callable[..., tuple[bool, str]] = shell.run, web: WebTools | None = None) -> None:
+                 run_command: Callable[..., tuple[bool, str]] = shell.run, web: WebTools | None = None, office: Office | None = None) -> None:
         self.desk, self.system, self.board, self.settings = desk, system or WinSys(), board, settings or SkillSettings()
         self.programs = Programs(self.system, desk.api, desk.own_windows)
         self.files = FileTool(self.system.folder, allowed=self.settings.folders, recycle=self.system.recycle, unrecycle=self.system.unrecycle,
                               journal=data_dir / "file_changes.json" if data_dir else None)
         self.web = web or WebTools((data_dir or Path.home()) / "browser", desk)
         self.web.use(self.settings.web)
+        self.office = office or Office(desk, (data_dir or Path.home()) / "backups")
         self.dictating = False
         self._run_command = run_command
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="skills")
@@ -110,6 +114,7 @@ class Skills:
     def close(self) -> None:
         self._halt.set()
         self.web.close()
+        self.office.close()
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     async def _bg(self, fn: Callable[..., T], *args: Any) -> T:
@@ -127,6 +132,7 @@ class Skills:
         from ..agent.pilot import Outcome
 
         self._goal, self._ready = goal, {}
+        self.office.new_task()
         intent = parse(goal, voice=source == "voice")
         if intent is None:
             return None
@@ -331,6 +337,13 @@ class Skills:
         w, keys = await self._attach(pilot), parse_keys(i.arg)
         if "enter" in keys and self.desk.shield.rules.kind(w.exe, w.title) == "chat":
             await self._see(pilot)  # the card has to say who gets the message
+        if keys == ["ctrl", "z"] and self.office.changed(w.title):  # the undo list of Excel does not know what was done through its interface
+            if (no := await self._may(pilot)) is not None:
+                return no
+            try:
+                return self._done(await self._bg(self.office.take_back))
+            except OSError:
+                pass  # the user has worked on since then, and that comes first
         return (await pilot.direct(ActionCommand("press", {"keys": keys, "times": i.value or 1}, f"press {i.arg}")))[0]
 
     async def _on_browser(self, i: Intent, pilot: Pilot) -> Outcome | None:
@@ -618,7 +631,7 @@ class Skills:
     # ================================================================== tools for the model
     def prompt(self) -> str:
         help_ = TOOL_HELP.replace("{roots}", "、".join(self.files.roots()) or "（没有）")
-        return f"{help_}\n\n{WEB_HELP}" if self.web.usable else help_
+        return "\n\n".join([help_, *([WEB_HELP] if self.web.usable else []), *([OFFICE_HELP] if self.office.usable else [])])
 
     @staticmethod
     def _key_of(name: str, params: dict[str, Any]) -> str:
@@ -632,6 +645,8 @@ class Skills:
         try:
             if name in WEB_NAMES:
                 return self.web.rule(self._key_of(name, params), name, params, gate, self._url_rule)
+            if name in OFFICE_NAMES:
+                return await self._bg(lambda: self.office.rule(self._key_of(name, params), name, params, gate, local=local))
             if name in _CHANGES:
                 change = await self._bg(self.files.plan, name, params)
                 self._ready[self._key_of(name, params)] = change
@@ -645,7 +660,7 @@ class Skills:
             if name == "end_app":
                 hit = await self._bg(self._victims, str(params.get("name") or ""))
                 return gate.ask("process", f"{hit[0]}（{hit[1][0].exe}，{len(hit[1])} 个进程）", title=f"要结束“{hit[0]}”吗？", lines=("没有保存的内容会丢失",))
-        except OSError as exc:
+        except (OSError, ValueError, TypeError) as exc:
             return Decision("deny", name, reason=str(exc))
         return ALLOW
 
@@ -669,6 +684,12 @@ class Skills:
             except (OSError, ValueError, TypeError) as exc:
                 return ToolResult(False, str(exc) or type(exc).__name__)
             return ToolResult(ok, text, view, sure=False)
+        if name in OFFICE_NAMES:
+            try:
+                text, view = await self._bg(self.office.run, self._key_of(name, params), name, params, self._halt.is_set)
+            except (OSError, ValueError, TypeError) as exc:
+                return ToolResult(False, str(exc))
+            return ToolResult(True, text, view, sure=not view)
         fn = getattr(self, f"_tool_{name}", None)
         if fn is None:
             return ToolResult(False, f"没有“{name}”这个工具")
