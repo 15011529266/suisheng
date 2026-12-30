@@ -1,6 +1,6 @@
 name: CI
 
-# Every push: tests on Linux, then the installer, then the installer and the program on a real Windows.
+# Every push: tests on Linux, and beside them the installer, then the installer and the program on a real Windows.
 # A tag such as v0.1.0: the same, with a smaller installer, which ends up under Releases.
 on:
   push:
@@ -47,7 +47,6 @@ jobs:
 
   package:
     name: Installer
-    needs: linux
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -138,7 +137,7 @@ jobs:
 
   release:
     name: Release
-    needs: windows
+    needs: [linux, windows]
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

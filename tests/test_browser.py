@@ -229,7 +229,12 @@ def test_window_comes_up_when_it_is_asked_for(tmp_path, site):
 
 @needs_browser
 def test_cancelling_and_losing_the_browser(tmp_path, site):
-    b = Browser(tmp_path / "b", find=lambda: EXE, args=ARGS)
+    exe = EXE
+    if sys.platform != "win32":  # like the starter of Chrome on Linux: a helper keeps the pipes open after the browser has gone
+        exe = str(tmp_path / "chrome")
+        Path(exe).write_text(f'#!/bin/sh\nsleep 6 &\nexec "{EXE}" "$@"\n')
+        os.chmod(exe, 0o755)
+    b = Browser(tmp_path / "b", find=lambda: exe, args=ARGS)
     with pytest.raises(BrowserError, match="先用 web_open"):
         b.read()
     try:
@@ -244,7 +249,6 @@ def test_cancelling_and_losing_the_browser(tmp_path, site):
             b.open("http://no-such-name.invalid/")
         b._wire.proc.kill()
         b._wire.proc.wait()
-        time.sleep(0.2)
         assert not b.running
         with pytest.raises(BrowserError):
             b.read()

@@ -303,10 +303,20 @@ class Browser:
                 else:
                     self._event(msg.get("method", ""), msg.get("params", {}), msg.get("sessionId", ""))
                 self._news.notify_all()
+        self._lose(wire)
+
+    def _lose(self, wire: Any) -> None:
         with self._news:
             if self._wire is wire:
                 self._wire, self._session, self._target, self._world = None, "", "", 0
             self._news.notify_all()
+
+    def _there(self) -> bool:
+        """The browser is connected. A helper of a browser that has ended can hold its pipe open for a while, so the program itself counts."""
+        wire = self._wire
+        if wire is not None and wire.proc is not None and wire.proc.poll() is not None:
+            self._lose(wire)
+        return self._wire is not None
 
     def _event(self, method: str, p: dict[str, Any], session: str) -> None:
         if method == "Target.targetCreated":
@@ -341,7 +351,7 @@ class Browser:
     def _call(self, method: str, params: dict[str, Any] | None = None, *, page: bool = True, timeout: float = 15.0) -> dict[str, Any]:
         """One command and its answer."""
         with self._news:
-            if self._wire is None or (page and not self._session):
+            if not self._there() or (page and not self._session):
                 raise BrowserError("网页已经关了，用 web_open 重新打开")
             self._n += 1
             n = self._n
@@ -352,7 +362,7 @@ class Browser:
                 while n not in self._answers:
                     if self._cancelled():
                         raise BrowserError("停下了")
-                    if self._wire is None:
+                    if not self._there():
                         raise BrowserError("浏览器关掉了")
                     if (left := end - time.monotonic()) <= 0:
                         raise BrowserError("网页没有反应")
@@ -392,7 +402,7 @@ class Browser:
     # ================================================================== starting and ending
     @property
     def running(self) -> bool:
-        return self._wire is not None
+        return self._there()
 
     @property
     def shown(self) -> bool:
@@ -407,7 +417,7 @@ class Browser:
         return [f"--user-data-dir={self.folder}", *_FLAGS, *self.args]
 
     def _connect(self) -> None:
-        if self._wire is not None:
+        if self._there():
             return
         if self.daily:
             wire: Any = Socket(self.everyday or everyday_chrome())
@@ -725,7 +735,7 @@ class Browser:
     # ------------------------------------------------------------------ tabs and the window
     def tabs(self) -> list[tuple[str, str, str]]:
         with self._lock:
-            if self._wire is None:
+            if not self._there():
                 return []
             infos = self._call("Target.getTargets", page=False)["targetInfos"]
             return [(t["targetId"], t["title"], t["url"]) for t in infos if t["type"] == "page" and t["url"].startswith(("http", "about:"))]

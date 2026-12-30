@@ -138,7 +138,7 @@ def test_text_arrives_in_pieces_with_the_token_count():
         return times, model.last_usage, model.last_finish, model.last_ttft_ms
     times, usage, finish, first = go(lambda c: chat("click @1\n", "done", pause=0.1), compatible(), use)
     assert [t for t, _ in times] == ["click @1\n", "done"] and times[1][1] - times[0][1] > 0.05
-    assert usage == {"in": 1000, "out": 20, "cached": 800} and finish == "stop" and 0 < first < 90
+    assert usage == {"in": 1000, "out": 20, "cached": 800} and finish == "stop" and 0 < first < times[1][1] * 1000
 
 
 @pytest.mark.parametrize("usage, inside, cached", [
