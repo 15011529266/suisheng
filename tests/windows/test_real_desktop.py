@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import os
 import random
 import string
@@ -97,6 +98,22 @@ def test_text_arrives_letter_by_letter(real, form, name):
     got = until(lambda: (t := f.text("正文").replace("\r\n", "\n")) and len(t) >= len(text) and t, 5)
     assert got == text
     note(f"输入 {name}：{len(text)} 字 {res.ms:.0f} 毫秒，方式 {res.how}，核对 {res.verify}")
+
+
+def test_a_busy_program_gets_every_paragraph_once(real, form):
+    """Each paragraph is pasted. A busy program fetches it late, and the next one must not take its place."""
+    r, f = real(), form()
+    r.on(f)
+    assert r.desk.type_begin("type", {"target": r.num("正文")}).ok
+    ctypes.windll.user32.PostMessageW(f.hwnd, 0x8001, 1200, 0)
+    for piece in ("第一行\n第二行\n", "\n  缩进的第四行\n", "最后一行"):
+        assert r.desk.type_push(piece) is None
+    res = r.desk.type_end()
+    assert res.ok, res
+    r.desk.end_task()
+    want = "第一行\n第二行\n\n  缩进的第四行\n最后一行"
+    got = until(lambda: (t := f.text("正文").replace("\r\n", "\n")) and len(t) >= len(want) and t, 5)
+    assert got == want
 
 
 def test_a_thousand_letters_take_less_than_a_fifth_of_a_second(real, form):

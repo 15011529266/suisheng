@@ -31,7 +31,7 @@ from .marks import Camera, Mark, Shot, choose, dense_area, find_by_name, grow, m
 from .ocr import Reader, TextLine
 from .screen_feed import Pixels, Rect, Settle, area, changed_blocks, clip, luma, wait_settled
 from .takeover import Takeover, TakeoverMonitor
-from .win32 import VK_CONTROL, VK_RETURN, Key, Mouse, WindowInfo, chord_events, click_events
+from .win32 import VK_BACK, VK_CONTROL, VK_RETURN, Key, Mouse, WindowInfo, chord_events, click_events
 
 APP_NAMES = {
     "weixin.exe": "微信", "wechat.exe": "微信", "qq.exe": "QQ", "wxwork.exe": "企业微信", "dingtalk.exe": "钉钉", "feishu.exe": "飞书", "chrome.exe": "Chrome",
@@ -168,6 +168,10 @@ class Desk:
         self.target, self.typed, self._acted, self._restore, self._typing = 0, "", False, None, None
         self.obs = None
         self.reader.forget()
+
+    def close(self) -> None:
+        """The program ends: nothing can be given back later."""
+        self.writer.settle(last=True)
 
     def end_task(self) -> None:
         """Give mouse, window and clipboard back."""
@@ -925,7 +929,12 @@ class Desk:
                     if res.lost is not None:
                         raise res.lost
                     return ActResult(False, "cancelled" if self._cancel.is_set() else "error", res.error, name=name)
+                if t.verb == "fill" and not t.text:
+                    self.guard.check_keys(control=True)
+                    self.hands.send(chord_events([VK_BACK]))
                 verify = self._check_text(t)
+                if verify == "unknown" and not self.writer.fetched(1.0):
+                    return ActResult(True, how="keys", verify="mismatch", note="软件好像没有收下粘贴的内容", name=name, ms=(self._clock() - t0) * 1000)
                 if verify == "mismatch" and t.before == "" and not self._is_auto_format(t):
                     self._select_all(t.control)
                     again = self.writer.write(t.text, kind=t.stream.kind)

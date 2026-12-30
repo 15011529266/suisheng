@@ -51,6 +51,13 @@ public class TestForm : Form
         t.Start();
     }
 
+    // As busy as a program that saves or loads something: keys and pastes have to wait.
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x8001) { System.Threading.Thread.Sleep((int)m.WParam); return; }
+        base.WndProc(ref m);
+    }
+
     void Everything()
     {
         Text = "测试窗口"; ClientSize = new Size(760, 560);

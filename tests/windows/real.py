@@ -83,6 +83,8 @@ class Real:
         self.desk, self.system, self.board, self.api = parts.desk, parts.system, parts.board, parts.desk.api
         self.pixels = self.desk.pixels
         self.pixels.warm_up()
+        for w in (self.desk.locator._reader, self.desk.locator._doer):  # the first time on a computer this takes seconds; the program does it while it starts
+            w.call(lambda _u: None, 60)
         self.desk.begin_task()
 
     def on(self, form: Form):
@@ -103,6 +105,7 @@ class Real:
     def close(self) -> None:
         self.desk.monitor.stop()
         self.desk.end_task()
+        self.desk.close()
 
 
 # ---------------------------------------------------------------------- somebody else at the computer, as another process

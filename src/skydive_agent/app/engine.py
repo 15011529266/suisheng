@@ -254,6 +254,7 @@ class Engine(PilotUI):
             if not answer.done():
                 answer.cancel()
         await self.pilot.close()
+        await asyncio.to_thread(self.desk.close)
         self.skills.close()
         await self.skills.outside.close()
         for job in list(self._jobs):

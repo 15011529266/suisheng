@@ -243,6 +243,15 @@ def test_fill_falls_back_to_the_keyboard():
     assert res.ok and res.how == "keys" and box.text == "新标题"
 
 
+def test_a_box_is_emptied_with_the_keyboard():
+    k = Kit(form())
+    k.see()
+    box = k.control("标题")
+    box.text, box.accepts_value = "旧标题", False
+    res = k.do("fill", "标题", text="")
+    assert res.ok and res.how == "keys" and box.text == ""
+
+
 def test_password_box_gets_the_text_but_nothing_is_reported():
     k = Kit(form())
     k.see()

@@ -114,7 +114,9 @@ def _targets(items: Sequence[Control]) -> list[Control]:
     buttons = [c for c in items if c.type == "button"]
 
     def within(c: Control, those: list[Control], fits: Callable[[Control], bool] = lambda _o: True) -> bool:
-        return any(o is not c and area(o.rect) >= area(c.rect) and _overlap(o.rect, c.rect) > 0.85 and fits(o) for o in those)
+        x, y = c.center
+        near = (o for o in those if o.rect[1] <= y < o.rect[3] and o.rect[0] <= x < o.rect[2] and o is not c)
+        return any(area(o.rect) >= area(c.rect) and _overlap(o.rect, c.rect) > 0.85 and fits(o) for o in near)
 
     def beside(b: Control, t: Control) -> bool:  # an arrow of the scroll bar that the thumb belongs to
         (l, u, r, d), (tl, tu, tr, td) = b.rect, t.rect

@@ -69,6 +69,9 @@ class WinClipboard:
 
     One thread owns the clipboard window and keeps answering its messages. Otherwise the next program
     that copies something would have to wait for us.
+
+    A text to paste is only announced (`offer`). Windows asks for it when somebody reads it, and that is
+    the one sure sign that the keys Ctrl+V have done their work.
     """
 
     def __init__(self) -> None:
@@ -85,6 +88,10 @@ class WinClipboard:
             (u, "CreateWindowExW", wintypes.HWND, [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]),
             (u, "PeekMessageW", wintypes.BOOL, [ctypes.POINTER(wintypes.MSG), wintypes.HWND, U, U, U]),
             (u, "DispatchMessageW", ctypes.c_ssize_t, [ctypes.POINTER(wintypes.MSG)]),
+            (u, "DefWindowProcW", ctypes.c_ssize_t, [wintypes.HWND, U, wintypes.WPARAM, wintypes.LPARAM]),
+            (u, "SetWindowLongPtrW", ctypes.c_void_p, [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]),
+            (u, "GetClipboardOwner", wintypes.HWND, []), (u, "GetOpenClipboardWindow", wintypes.HWND, []),
+            (u, "GetWindowThreadProcessId", wintypes.DWORD, [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]),
             (u, "MsgWaitForMultipleObjects", wintypes.DWORD, [wintypes.DWORD, ctypes.POINTER(H), wintypes.BOOL, wintypes.DWORD, wintypes.DWORD]),
             (k, "CreateEventW", H, [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]), (k, "SetEvent", wintypes.BOOL, [H]),
             (k, "GlobalAlloc", wintypes.HGLOBAL, [U, ctypes.c_size_t]), (k, "GlobalLock", wintypes.LPVOID, [wintypes.HGLOBAL]),
@@ -95,21 +102,39 @@ class WinClipboard:
         self._jobs: deque[tuple[Callable[[], Any], Future[Any]]] = deque()
         self._wake = k.CreateEventW(None, False, False, None)
         self._hwnd = 0
+        self._late: bytes | None = None  # the text on offer
+        self.reader: int | None = None  # number of the program that fetched it, 0: not known, None: nobody so far
         threading.Thread(target=self._serve, name="clipboard", daemon=True).start()
 
     def _serve(self) -> None:
         self._hwnd = self._u.CreateWindowExW(0, "STATIC", "SuiShengClipboard", 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None)
-        handles, msg = (wintypes.HANDLE * 1)(self._wake), wintypes.MSG()
+        self._answer = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)(self._message)
+        self._u.SetWindowLongPtrW(self._hwnd, -4, ctypes.cast(self._answer, ctypes.c_void_p))  # GWLP_WNDPROC
+        handles = (wintypes.HANDLE * 1)(self._wake)
         while True:
             self._u.MsgWaitForMultipleObjects(1, handles, False, 0xFFFFFFFF, 0x4FF)  # QS_ALLINPUT
-            while self._u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                self._u.DispatchMessageW(ctypes.byref(msg))
+            self._pump()
             while self._jobs:
                 job, future = self._jobs.popleft()
                 try:
                     future.set_result(job())
                 except BaseException as exc:  # noqa: BLE001 - handed to the caller
                     future.set_exception(exc)
+
+    def _pump(self) -> None:
+        msg = wintypes.MSG()
+        while self._u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+            self._u.DispatchMessageW(ctypes.byref(msg))
+
+    def _message(self, hwnd: int, msg: int, w: int, l: int) -> int:
+        if msg == 0x0305 and w == CF_UNICODETEXT and self._late is not None:  # WM_RENDERFORMAT: somebody reads it now
+            pid = wintypes.DWORD()
+            if who := self._u.GetOpenClipboardWindow():
+                self._u.GetWindowThreadProcessId(who, ctypes.byref(pid))
+            self._put(CF_UNICODETEXT, self._late)
+            self.reader = pid.value
+            return 0
+        return self._u.DefWindowProcW(hwnd, msg, w, l)
 
     def _run(self, job: Callable[[], T]) -> T:
         future: Future[T] = Future()
@@ -124,8 +149,32 @@ class WinClipboard:
         for wait in (0.002, 0.004, 0.008, 0.016, 0.03, 0.06, 0.12, 0):
             if self._u.OpenClipboard(self._hwnd):
                 return
-            time.sleep(wait)
+            # Whoever has it open may be waiting for our text, so keep answering.
+            self._u.MsgWaitForMultipleObjects(0, None, False, max(1, int(wait * 1000)), 0x40)  # QS_SENDMESSAGE
+            self._pump()
         raise ClipboardBusy("剪贴板正被别的程序占用")
+
+    def offer(self, text: str) -> None:
+        """Announce a text for one paste. It is handed over when a program asks for it."""
+        self._run(lambda: self._offer(encode_text(text)))
+
+    def _offer(self, data: bytes) -> None:
+        self._open()
+        try:
+            self._u.EmptyClipboard()
+            self._late, self.reader = data, None
+            self._u.SetClipboardData(CF_UNICODETEXT, None)
+            self._mark_private()
+        finally:
+            self._u.CloseClipboard()
+
+    def offered(self) -> bool:
+        """False once anything else was copied."""
+        return self._late is not None and self._u.GetClipboardOwner() == self._hwnd
+
+    def _mark_private(self) -> None:
+        for name, data in _PRIVATE_MARKS:
+            self._put(self._u.RegisterClipboardFormatW(name), data)
 
     def sequence(self) -> int:
         return int(self._u.GetClipboardSequenceNumber())
@@ -196,10 +245,10 @@ class WinClipboard:
         self._open()
         try:
             self._u.EmptyClipboard()
+            self._late = None
             ok = all([self._put(fmt, data) for fmt, data in items])
             if private:
-                for name, data in _PRIVATE_MARKS:
-                    self._put(self._u.RegisterClipboardFormatW(name), data)
+                self._mark_private()
             if not ok:
                 raise ClipboardBusy("写入剪贴板失败")
         finally:
@@ -242,17 +291,21 @@ class ClipboardLoan:
     def __init__(self, board: WinClipboard) -> None:
         self.board = board
         self._saved: Snapshot | None = None
-        self._ours = 0
         self._lock = threading.RLock()
 
     @property
     def active(self) -> bool:
         return self._saved is not None
 
+    @property
+    def reader(self) -> int | None:
+        """The program that fetched the text: its number, 0 when that is not known, None as long as nobody did."""
+        return self.board.reader if self.board.offered() else 0
+
     def lend(self, text: str) -> bool:
         """Put `text` on the clipboard. False when the present contents could not be restored later."""
         with self._lock:
-            if self._saved is None or self.board.sequence() != self._ours:
+            if self._saved is None or not self.board.offered():
                 try:
                     snap = self.board.snapshot()
                 except ClipboardBusy:
@@ -261,7 +314,7 @@ class ClipboardLoan:
                     return False
                 self._saved = snap
             try:
-                self._ours = self.board.put_text(text, private=True)
+                self.board.offer(text)
             except ClipboardBusy:
                 self.give_back()
                 return False
@@ -270,7 +323,7 @@ class ClipboardLoan:
     def give_back(self) -> bool:
         with self._lock:
             snap, self._saved = self._saved, None
-            if snap is None or self.board.sequence() != self._ours:
+            if snap is None or not self.board.offered():
                 return False
             for _ in range(3):
                 try:

@@ -35,6 +35,25 @@ print(len(seen), bad[:1])
     assert got.returncode == 0 and got.stdout.strip() == "300 []", (got.returncode, got.stdout, got.stderr[-1500:])
 
 
+def test_a_text_on_offer_is_handed_over_when_it_is_read():
+    got = fresh("""
+import ctypes, os, subprocess, sys, time
+from skydive_agent.actions.clipboard import ClipboardLoan, WinClipboard
+board = WinClipboard()
+loan = ClipboardLoan(board)
+board.put_text("原来的内容")
+read = "import tkinter,sys; t=tkinter.Tk(); t.withdraw(); sys.stdout.buffer.write(t.clipboard_get().encode())"
+other = lambda: subprocess.run([sys.executable, "-c", read], capture_output=True).stdout.decode()
+out = []
+for text in ("第一段", "第二段"):
+    out += [loan.lend(text), loan.reader, other(), loan.reader is not None and loan.reader != os.getpid()]
+out += [loan.give_back(), other(), loan.active]
+out += [loan.lend("第三段"), board.put_text("别的内容") > 0, loan.give_back(), other()]
+print(out)
+""")
+    assert got.stdout.strip() == str([True, None, "第一段", True, True, None, "第二段", True, True, "原来的内容", False, True, True, False, "别的内容"]), (got.stdout, got.stderr[-1500:])
+
+
 def test_every_first_thread_joins_the_same_apartment():
     got = fresh("""
 import ctypes, sys, threading

@@ -19,6 +19,7 @@ from .win32 import VK_CONTROL, VK_RETURN, VK_SHIFT, VK_TAB, Key, chord_events, t
 BURST_UNITS = 48  # the guard runs between bursts, so this bounds what a stolen focus could receive
 PASTE_FROM = 200
 RESTORE_AFTER_S = 0.35
+FETCH_S = 4.0  # how long a busy program may take to fetch one pasted text before the next one is offered
 
 TERMINAL_CLASSES = {"consolewindowclass", "cascadia_hosting_window_class", "mintty", "putty", "virtualconsoleclass"}
 TERMINAL_EXES = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe", "openconsole.exe", "putty.exe",
@@ -78,6 +79,8 @@ class TextWriter:
         self.api, self.guard, self.loan = api, guard, loan
         self.cancelled, self._sleep, self._before_send = cancelled, sleep, before_send
         self._restore_timer: threading.Timer | None = None
+        self._asked = 0  # the program that was told to paste
+        self._tries = 0
 
     # -- low level
     def send_all(self, events: list[Any]) -> None:
@@ -105,15 +108,33 @@ class TextWriter:
         if self.loan is None:
             return False
         self._cancel_restore()
-        if not self.loan.lend(text):
-            return False
         try:
+            # The keys only ask the program to paste. Until it has done so, the clipboard has to stay as it is.
+            if not self.fetched(FETCH_S):
+                raise PartialSend("软件没有收下刚才粘贴的内容")
+            if self.loan.active and self.loan.reader != self._asked:
+                self._sleep(0.2)  # a program that watches the clipboard was quicker, or it is not known who it was
+            if not self.loan.lend(text):
+                return False
             if self.cancelled():
                 raise InterruptedError("已停下")
             self.guard.check_keys(control=True)
+            self._asked, self._tries = self.guard.anchor.pid if self.guard.anchor else 0, 0
             self.send_all(chord_events([VK_CONTROL, 0x56]))
         finally:
             self._schedule_restore()
+        return True
+
+    def fetched(self, wait_s: float = 0.0) -> bool:
+        """Whether the text that was pasted last has been read."""
+        waited = 0.0
+        while self.loan is not None and self.loan.active and self.loan.reader is None:
+            if waited >= wait_s:
+                return False
+            if self.cancelled():
+                raise InterruptedError("已停下")
+            self._sleep(0.01)
+            waited += 0.01
         return True
 
     def _schedule_restore(self) -> None:
@@ -128,10 +149,16 @@ class TextWriter:
         if timer is not None:
             timer.cancel()
 
-    def settle(self) -> None:
-        """Give the clipboard back (called by the timer, and when the work is over)."""
-        if self.loan is not None:
-            self.loan.give_back()
+    def settle(self, *, last: bool = False) -> None:
+        """Give the clipboard back (called by the timer, and when the work is over). A slow program gets a little longer."""
+        if self.loan is None or not self.loan.active:
+            return
+        who = self.loan.reader
+        if not last and self._tries < (14 if who is None else 1 if who != self._asked else 0):
+            self._tries += 1
+            self._schedule_restore()
+            return
+        self.loan.give_back()
 
     def _newline(self, kind: str) -> None:
         """A line break without the clipboard. In chats plain Enter would send the message."""

@@ -67,12 +67,15 @@ class Window:
     sent: list[str] = field(default_factory=list)
     keys: list[tuple[int, ...]] = field(default_factory=list)
     url: str = ""
+    busy: float = 0.0  # seconds until it does what the keys ask for
     disabled: bool = False  # a dialog of its own has to be answered first
 
 
 class FakeClipboard:
     def __init__(self, items: list[tuple[int, bytes]] | None = None, *, restorable: bool = True) -> None:
         self.items, self.restorable, self.seq, self.private = list(items or []), restorable, 1, False
+        self.reader: int | None = None
+        self._late = False
 
     def sequence(self) -> int:
         return self.seq
@@ -81,8 +84,15 @@ class FakeClipboard:
         return Snapshot(list(self.items)) if self.restorable else Snapshot([], False, "Embed Source")
 
     def put(self, items: list[tuple[int, bytes]], *, private: bool = False) -> int:
-        self.items, self.private, self.seq, self.restorable = list(items), private, self.seq + 1, True
+        self.items, self.private, self.seq, self.restorable, self._late = list(items), private, self.seq + 1, True, False
         return self.seq
+
+    def offer(self, text: str) -> None:
+        self.put_text(text, private=True)
+        self._late, self.reader = True, None
+
+    def offered(self) -> bool:
+        return self._late
 
     def put_text(self, text: str, *, private: bool = False) -> int:
         return self.put([(CF_UNICODETEXT, encode_text(text))], private=private)
@@ -110,6 +120,7 @@ class FakeDesktop:
         self.before_send: list[Callable[["FakeDesktop", list[Any]], None]] = []
         self.accept: Callable[[int], int] = lambda n: n
         self.board = FakeClipboard()
+        self.watcher = 0  # another program that reads whatever is copied
         self.fg: int | None = None
         self._hi = 0
         self.drag_from: tuple[int, int] | None = None
@@ -307,8 +318,7 @@ class FakeDesktop:
         c = w.focus
         if VK_CONTROL in self.down:
             if ev.vk == 0x56:
-                for ch in self.board.get_text():
-                    self._type(ch)
+                self.after(w.busy, lambda: self._paste(w)) if w.busy else self._paste(w)
             elif ev.vk == 0x41 and c is not None:
                 c.selected_all = True
             return
@@ -323,6 +333,11 @@ class FakeDesktop:
             c.selected_all = False
         elif 0x20 == ev.vk or 0x30 <= ev.vk <= 0x5A:
             self._type(chr(ev.vk) if VK_SHIFT in self.down else chr(ev.vk).lower())
+
+    def _paste(self, w: Window) -> None:
+        self.board.reader = self.watcher or w.pid
+        for ch in self.board.get_text():
+            self._type(ch)
 
     def _mouse(self, ev: Mouse) -> None:
         if ev.x is not None and ev.y is not None:

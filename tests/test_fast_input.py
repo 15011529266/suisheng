@@ -64,6 +64,34 @@ def test_something_the_user_copied_meanwhile_is_not_overwritten():
     assert desk.board.get_text() == "用户刚复制的"
 
 
+@pytest.mark.parametrize("busy, watcher", [(0.8, 0), (0.0, 77)])
+def test_the_clipboard_waits_for_a_busy_program(busy, watcher):
+    """Ctrl+V only asks a program to paste. What it finds there later must still be the right text."""
+    desk, _, writer, loan = setup(notepad())
+    desk.front().busy, desk.watcher = busy, watcher
+    desk.board.put_text("用户原来复制的内容")
+    stream = TextStream(writer)
+    for piece in ("第一行\n第二行", "\n\n  缩进的第四行", "\n最后一行"):
+        assert stream.push(piece) is None
+    assert stream.push("", final=True).ok
+    writer.settle()  # too early for the last piece: it is given back later
+    desk.sleep(1.0)
+    assert desk.front().focus.text == "第一行\n第二行\n\n  缩进的第四行\n最后一行"
+    writer.settle()
+    assert desk.board.get_text() == "用户原来复制的内容"
+
+
+def test_a_program_that_does_not_paste_at_all_is_noticed():
+    desk, _, writer, _ = setup(notepad())
+    desk.front().busy = 60.0
+    stream = TextStream(writer)
+    assert stream.push("第一行\n第二行\n第三行") is None
+    res = stream.push("\n第四行", final=True)
+    assert not res.ok and "没有收下" in res.error
+    writer.settle(last=True)
+    assert desk.board.get_text() == ""
+
+
 @pytest.mark.parametrize("fmt, name, verdict", [
     (CF_UNICODETEXT, "", True), (2, "", None), (0xC001, "HTML Format", True), (0xC002, "Ole Private Data", None),
     (0xC003, "Embed Source", False), (0xC004, "Biff12", False), (14, "", False),
