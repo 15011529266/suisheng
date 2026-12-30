@@ -35,6 +35,7 @@ func main() {
 		showWindowsError("找不到随声所在的文件夹：" + err.Error())
 		os.Exit(1)
 	}
+	launcher.Hold()
 	p := launcher.Program{Root: filepath.Dir(self), Data: launcher.DataDir(), Self: self, Args: args}
 	if err := p.Run(); err != nil {
 		showWindowsError(err.Error())

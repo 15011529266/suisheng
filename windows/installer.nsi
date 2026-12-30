@@ -65,7 +65,7 @@ FunctionEnd
       ${If} $0 == 0
         ${ExitDo}
       ${EndIf}
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "随声还开着。请在悬浮条的“更多”里点“退出随声”，再点“重试”。" /SD IDCANCEL IDRETRY +3
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "随声还开着。请在悬浮条的“更多”里点“退出随声”，或关掉它的提示窗口，再点“重试”。" /SD IDCANCEL IDRETRY +3
       SetErrorLevel 4
       Quit
     ${Loop}

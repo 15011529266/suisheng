@@ -13,6 +13,7 @@ var (
 	openEvent  = kernel32.NewProc("OpenEventW")
 	setEvent   = kernel32.NewProc("SetEvent")
 	openMutex  = kernel32.NewProc("OpenMutexW")
+	makeMutex  = kernel32.NewProc("CreateMutexW")
 	closeThing = kernel32.NewProc("CloseHandle")
 )
 
@@ -35,15 +36,27 @@ func Signal(what string) (sent, locked bool) {
 	return ok != 0, false
 }
 
-// Running reports whether a copy is open.
+// Hold marks SuiSheng.exe itself as open until this process ends. The program needs a moment before it
+// makes its own mark, and while SuiSheng.exe runs its file cannot be replaced.
+func Hold() {
+	name, _ := syscall.UTF16PtrFromString(`Local\SuiSheng.Launcher`)
+	makeMutex.Call(0, 0, uintptr(unsafe.Pointer(name)))
+}
+
+// Running reports whether a copy is open, or about to open.
 func Running() bool {
-	name, _ := syscall.UTF16PtrFromString(`Local\SuiSheng.Running`)
-	h, _, err := openMutex.Call(synchronize, 0, uintptr(unsafe.Pointer(name)))
-	if h != 0 {
-		closeThing.Call(h)
-		return true
+	for _, what := range []string{"Running", "Launcher"} {
+		name, _ := syscall.UTF16PtrFromString(`Local\SuiSheng.` + what)
+		h, _, err := openMutex.Call(synchronize, 0, uintptr(unsafe.Pointer(name)))
+		if h != 0 {
+			closeThing.Call(h)
+			return true
+		}
+		if err == accessDenied {
+			return true
+		}
 	}
-	return err == accessDenied
+	return false
 }
 
 // Quit closes the copy that is running and waits until it is gone.
