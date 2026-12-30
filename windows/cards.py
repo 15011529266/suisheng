@@ -135,6 +135,20 @@ class Cards:
             look.label(body, "直接说，或在下面的框里回答", 12, "faint").pack(fill="x", pady=(sp(8), 0))
         self._show(shown)
 
+    def offer(self, text: str, act: Callable[[], None]) -> None:
+        """A line under the answer that is on the screen: something to do with what was just done."""
+        if (s := self._all.get("reply")) is None or not s.until:
+            return
+        body = s.win.winfo_children()[0]
+
+        def go() -> None:
+            self.drop("reply")
+            act()
+
+        self.look.button(body, text, go, "link", size=12, height=24).pack(anchor="w", pady=(self.look.sp(8), 0))
+        s.win.update_idletasks()
+        self.arrange()
+
     def _copy(self, text: str) -> None:
         self.root.clipboard_clear()
         self.root.clipboard_append(text)

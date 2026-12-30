@@ -93,6 +93,7 @@ class Flows:
         elif not outer and (no := await self._agreed(script, mode, pilot, asked=asked)) is not None:
             return no
         self._running.append(script.id)
+        pilot.routine = script.name
         try:
             values = await self._values(script, given, pilot)
             pilot.scripted = mode != "guide"
@@ -182,6 +183,7 @@ class Flows:
             if pick not in ("yes", "always"):
                 return False, "用户没有同意"
         self._running.append(script.id)
+        pilot.routine = script.name
         try:
             pilot.scripted = True
             out = await self._play(script, values, pilot, help_=False)

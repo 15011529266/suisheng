@@ -604,8 +604,9 @@ class Entry(tk.Frame):
 class TextBox(tk.Frame):
     """Several lines, one entry per line. `command` gets the list when the user leaves the box."""
 
-    def __init__(self, look: Look, parent: tk.Misc, values: Iterable[str], command: Callable[[list[str]], Any], *, width: int = 300, rows: int = 3, hint: str = "") -> None:
+    def __init__(self, look: Look, parent: tk.Misc, values: Iterable[str], command: Callable[[list[str]], Any], *, width: int = 300, rows: int = 3, hint: str = "", sentences: bool = False) -> None:
         f = look.font(13)
+        self._sentences = sentences  # a comma belongs to the text, and a line may come twice
         w, h = look.sp(width), rows * f.metrics("linespace") + look.sp(16)
         super().__init__(parent, bg=parent["bg"], width=w, height=h, bd=0, highlightthickness=0)
         self.look, self._command, self._hint = look, command, hint
@@ -626,6 +627,8 @@ class TextBox(tk.Frame):
         self._paint(False)
 
     def get(self) -> list[str]:
+        if self._sentences:
+            return [x.strip() for x in self.box.get("1.0", "end").splitlines() if x.strip()]
         return list(dict.fromkeys(x.strip() for x in self.box.get("1.0", "end").replace("，", "\n").replace(",", "\n").splitlines() if x.strip()))
 
     def _tell(self) -> None:

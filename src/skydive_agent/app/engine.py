@@ -19,7 +19,10 @@ The window side calls `submit`, `answer`, `apply` … from its own thread and re
     notice   text, kind                 info | warn
     setup    text                       a model has to be chosen first
     settings Settings                   changed by the engine
-    open     name                       settings | sent | history, asked for in words
+    open     name                       settings | sent | history | flows, asked for in words
+    recording n, line                   the user shows how something is done; n None: over
+    draft    Script, goal               a routine to look at, name and save
+    kept     ts                         this finished task can be saved as a routine
     speaking bool
     step_aside                          SuiSheng's own window covers the place to click: hide it for a moment
 """
@@ -59,6 +62,11 @@ from ..skills.intents import parse
 from ..skills.router import Skills
 from ..skills.sites import find_site
 from ..skills.sound import alike
+from ..workflows.polish import Advice, advise
+from ..workflows.recorder import Recorder, unfinished
+from ..workflows.script import Script, with_dates
+from ..workflows.trail import Trace, steps_of, without_secrets
+from ..workflows.trail import tidy as tidy_steps
 from .hotkey import Hotkey
 from .settings import HOTKEYS, MODES, Settings, Store
 from .speaker import Speaker
@@ -75,7 +83,13 @@ _NTH = re.compile(r"^(?:要|选|就)?第?([一二三四五六1-6])(?:个|号|项
 _MODE = re.compile(r"^(?:请|帮我)?(?:(?P<verb>切换?(?:到|成|为)?|改[成为]|换[成到])|进入|打开|开启|用)?\s*(?:随声的?)?(?P<name>接管|直接操作|先看计划|看计划|计划|画圈引导|画圈|引导|只指不点|只引导)(?P<word>模式)?(?:吧|啊)?$")
 _MODE_NAMES = {"接管": "drive", "直接操作": "drive", "先看计划": "plan", "看计划": "plan", "计划": "plan"}
 _OPEN = ((re.compile(r"^(?:打开|看看?|显示)?随声的?设置$"), "settings"), (re.compile(r"^(?:给我|让我)?(?:看看|打开|显示)?(?:你|随声|都)*(?:发了|发出去了?|发送了?|传了)(?:些|了)?什么(?:出去|给云端|给AI)?$", re.I), "sent"),
-         (re.compile(r"^(?:打开|看看?|显示)(?:随声的?)?(?:任务)?历史(?:记录)?$"), "history"))
+         (re.compile(r"^(?:打开|看看?|显示)(?:随声的?)?(?:任务)?历史(?:记录)?$"), "history"),
+         (re.compile(r"^(?:(?:打开|看看?|显示)(?:随声的?)?(?:我的)?(?:流程|捷径)(?:列表|和捷径)?|我的流程|流程列表)$"), "flows"))
+_RECORD = re.compile(r"^(?:开始)?录制(?:一个|一段)?(?:示范|流程|操作)$|^开始录制$|^我(?:来)?(?:给你)?(?:示范|演示)一遍$")
+_RECORDED = re.compile(r"^(?:完成|好了|录好了?|录完了?|做完了?|我做完了|(?:停止|结束|完成)(?:录制|示范)|finish(?:ed)?|done)$", re.I)
+_NOT_RECORDED = re.compile(r"^(?:取消|算了|不录了|别录了|取消(?:录制|示范)|cancel)$", re.I)
+_KEEP = re.compile(r"^(?:把)?(?:刚才|刚刚|上一?个|上次|这个|这次)?(?:的)?(?:任务|操作|步骤|这些)?(?:保存|存|记)(?:成|为|下来作为)(?:一个)?(?:流程|剧本|捷径)$")
+TRAILS = 20  # that many finished tasks can still be saved as a routine
 _HUSH = re.compile(r"^(?:别念了|不要念了|别读了|不用念了|闭嘴|安静(?:一下|点)?|别说话了?|stop talking|be quiet)$", re.I)
 _DEAF = re.compile(r"^(?:关(?:闭|掉)?麦克风|别听了|不用听了|停止听|stop listening)$", re.I)
 
@@ -153,6 +167,8 @@ class Engine(PilotUI):
         self._jobs: set[asyncio.Task[Any]] = set()
         self._recognizer: Any = None
         self._told_at = -100.0
+        self.recorder: Recorder | None = None
+        self.trails: dict[float, list[Trace]] = {}  # of the last tasks, by their time in the history; never written to disk
 
     # ================================================================== life cycle
     def start(self) -> None:
@@ -195,6 +211,7 @@ class Engine(PilotUI):
         self.gate = Gate(s.confirm, self.shield.rules)
         self.pilot = Pilot(self.desk, self, self._quick, strong=self._strong, gate=self.gate, skills=self.skills, settings=PilotSettings(s.mode, token_limit=s.token_limit),
                            crew=lambda: self._crew)
+        self.pilot.has_model = lambda: self._models is not None
         self.desk.monitor.on_escape = lambda: self.call(self.pilot.stop, "按 Esc 停下了")
         self.speaker = parts.speaker or Speaker(changed=lambda on: self.emit("speaking", on), trouble=lambda text: self.emit("notice", text, "info"))
         self.listener = self._make_listener(parts)
@@ -224,6 +241,8 @@ class Engine(PilotUI):
 
     async def _tear_down(self) -> None:
         self.hotkey.close()
+        if self.recorder is not None:
+            await asyncio.to_thread(self.recorder.close)
         await asyncio.to_thread(self.mic.close)
         self.speaker.close()
         for _card, answer in list(self._cards.values()):
@@ -469,6 +488,9 @@ class Engine(PilotUI):
         if not self.pilot.dictating and await self._to_the_program(text):
             self.pilot.hold(False)
             return
+        if self.recorder is not None:  # what the hands do now belongs to the user
+            self.emit("notice", "正在录制。做完后点“完成”，或者说“录完了”", "info")
+            return
         if source == "text":
             self._by_voice = False
             if not self.pilot.busy:
@@ -487,7 +509,9 @@ class Engine(PilotUI):
     async def _to_the_program(self, text: str) -> bool:
         s = tidy(text)
         m = _MODE.match(s)
-        if m and (m["word"] or m["verb"]):
+        if self.recorder is not None and (_RECORDED.match(s) or _NOT_RECORDED.match(s)):
+            await (self.record_finish() if _RECORDED.match(s) else self.record_cancel())
+        elif m and (m["word"] or m["verb"]):
             await self.set_mode(_MODE_NAMES.get(m["name"], "guide"))
         elif what := next((name for rule, name in _OPEN if rule.match(s)), ""):
             self.emit("open", what)
@@ -495,6 +519,10 @@ class Engine(PilotUI):
             self.speaker.stop()
         elif _DEAF.match(s):
             await self.close_mic()
+        elif _RECORD.match(s):
+            await self.record_start()
+        elif _KEEP.match(s):
+            self.flow_from_task()
         else:
             return False
         return True
@@ -583,6 +611,7 @@ class Engine(PilotUI):
             del self.history[100:]
         elif self.history:
             self.history[0].state, self.history[0].note = state, note
+            self._keep_trail(self.history[0])
             self._later(asyncio.to_thread(self._save_history))
             self.listener.quiet_ms = 0
         self.emit("task", title, state, note)
@@ -642,6 +671,87 @@ class Engine(PilotUI):
             yield
         finally:
             self.emit("curtain", False)
+
+    # ================================================================== routines
+    def _keep_trail(self, e: Entry) -> None:
+        """A task that worked can be done again without a model."""
+        if e.state != "done" or self.pilot.routine or not self.pilot.trail or len(tidy_steps(steps_of(self.pilot.trail, self.shield.rules))) < 2:
+            return
+        self.trails[e.ts] = list(self.pilot.trail)
+        while len(self.trails) > TRAILS:
+            del self.trails[min(self.trails)]
+        self.emit("kept", e.ts)
+
+    def flow_from_task(self, ts: float = 0.0) -> bool:
+        """Show the steps of a finished task (the last one) as a new routine."""
+        ts = ts or max(self.trails, default=0.0)
+        if (trail := self.trails.get(ts)) is None:
+            self.emit("notice", "没有可以保存的任务。只有这次打开随声以后做成、并且不止一步的任务才能保存", "info")
+            return False
+        script = with_dates(without_secrets(Script("", tidy_steps(steps_of(trail, self.shield.rules)))))
+        self.emit("draft", script, next((e.title for e in self.history if e.ts == ts), ""))
+        return True
+
+    async def record_start(self) -> bool:
+        """From now on the user does it, and every step is written down."""
+        if self.recorder is not None:
+            return True
+        if self.pilot.busy:
+            self.emit("notice", "先等现在的任务做完，再录制", "info")
+            return False
+        self.recorder = recorder = Recorder(self.desk, self.skills.programs, on_step=lambda n, line: self.emit("recording", n, line))
+        try:
+            await asyncio.to_thread(recorder.start)
+        except OSError as exc:
+            self.recorder = None
+            self.emit("notice", f"没有开始录制：{exc.strerror or exc}", "warn")
+            return False
+        self.emit("recording", 0, "")
+        return True
+
+    async def record_finish(self) -> None:
+        recorder, self.recorder = self.recorder, None
+        if recorder is None:
+            return
+        try:
+            script = await asyncio.to_thread(recorder.finish)
+        finally:
+            self.emit("recording", None, "")
+        if script.steps:
+            self.emit("draft", script, "")
+        else:
+            self.emit("notice", "没有录到任何步骤。点“录制示范”以后，像平时那样做一遍，再点“完成”", "info")
+
+    async def record_cancel(self) -> None:
+        recorder, self.recorder = self.recorder, None
+        if recorder is not None:
+            await asyncio.to_thread(recorder.close)
+            self.emit("recording", None, "")
+
+    @property
+    def flows(self) -> list[Script]:
+        return self.skills.flows.library.all() if self._ready.is_set() else []
+
+    async def polish(self, script: Script, goal: str = "") -> Advice:
+        """Ask a model for a name and for what changes every time: the one on this computer if there is one."""
+        if self._crew is None:
+            return Advice()
+        try:
+            return await advise(script, self._crew.helper or self._crew.main, self.shield, goal)
+        except (ModelError, TimeoutError, OSError) as exc:
+            print(f"[SuiSheng] No suggestions for the routine: {type(exc).__name__}: {exc}", flush=True)
+            return Advice()
+
+    async def flow_save(self, script: Script) -> Script:
+        """Raises ScriptError with what is wrong."""
+        return await asyncio.to_thread(self.skills.flows.library.save, unfinished(script))
+
+    async def flow_delete(self, sid: str) -> None:
+        await asyncio.to_thread(self.skills.flows.library.delete, sid)
+
+    async def flow_run(self, sid: str) -> None:
+        if (script := self.skills.flows.library.get(sid)) is not None:
+            await self.submit(f"运行 {script.name}")
 
     # ================================================================== microphone
     @property
@@ -741,6 +851,8 @@ class Engine(PilotUI):
         """Can this be carried out right away, without waiting for more words?"""
         if self.pilot.dictating:
             return is_stop(text)
+        if self.recorder is not None:
+            return bool(_RECORDED.match(tidy(text)))
         if self._cards:
             return self._spoken_option(next(reversed(self._cards.values()))[0], text) is not None
         if classify(text)[0] in ("stop", "pause", "resume") or is_start(text):

@@ -168,6 +168,7 @@ class Pilot:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
         self.trail: list[Trace] = []  # what was done in this task, to do it again without a model
         self.scripted = False  # the user has agreed to a whole routine, its steps need no plan of their own
+        self.routine = ""  # the saved routine that ran in this task
         self.has_model: Callable[[], bool] = lambda: True
         self._quiet = False
         desk.monitor.on_takeover = self._taken_from_thread
@@ -351,7 +352,7 @@ class Pilot:
 
     async def _run(self, goal: str, source: str) -> None:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
-        self.trail, self.scripted, self._quiet = [], False, False
+        self.trail, self.scripted, self.routine, self._quiet = [], False, "", False
         self.gate.new_task()
         self._share_out(None)
         await self.do(self.desk.begin_task)

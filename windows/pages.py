@@ -496,9 +496,11 @@ class SettingsPage(Page):
 
 
 class HistoryPage(Page):
-    def __init__(self, look: lk.Look, engine: Any, *, on_close: Callable[[], None] = lambda: None, again: Callable[[str], None] = lambda title: None) -> None:
+    def __init__(self, look: lk.Look, engine: Any, *, on_close: Callable[[], None] = lambda: None, again: Callable[[str], None] = lambda title: None,
+                 keep: Callable[[float], None] = lambda ts: None) -> None:
         super().__init__(look, "随声 历史记录", 620, 600, on_close)
         self.engine, self._again = engine, again
+        self._keep = keep
         self._opened: set[float] = set()
         self._seen: Any = None
         self.draw()
@@ -541,6 +543,8 @@ class HistoryPage(Page):
         look.label(foot, cost(e), 12, "faint").pack(side="left")
         if e.state != "running":
             look.button(foot, "再做一次", lambda: self._again(e.title), "link", size=12, height=24).pack(side="right")
+        if e.ts in self.engine.trails:
+            look.button(foot, "保存为流程", lambda: self._keep(e.ts), "link", size=12, height=24).pack(side="right")
         if e.steps:
             look.button(foot, "收起" if e.ts in self._opened else f"看 {len(e.steps)} 步", lambda: self._toggle(e.ts), "link", size=12, height=24).pack(side="right")
         if e.ts in self._opened:
@@ -564,6 +568,8 @@ def cost(e: Any) -> str:
     if used:
         hit = e.tokens.get("cached", 0)
         parts.append(f"{used:,} token" + (f"（{hit * 100 // max(1, e.tokens['in'])}% 走缓存）" if hit else ""))
+    if e.tokens and (n := e.tokens.get("local", 0)):
+        parts.append(f"本地 AI 答了 {n} 次")
     return "　".join(parts) or "没有用到 AI"
 
 

@@ -128,7 +128,7 @@ def put_program(out: Path) -> None:
     clean = shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info")
     shutil.copytree(ROOT / "src", out / "src", ignore=clean)
     (out / "windows").mkdir()
-    for name in ("suisheng", "look", "bar", "cards", "canvas", "pages", "ui_theme"):
+    for name in ("suisheng", "look", "bar", "cards", "canvas", "pages", "flows", "ui_theme"):
         shutil.copy2(ROOT / "windows" / f"{name}.py", out / "windows")
     shutil.copytree(ROOT / "windows" / "licenses", out / "licenses", dirs_exist_ok=True)
     (out / "assets").mkdir()

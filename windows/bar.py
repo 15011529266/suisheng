@@ -23,11 +23,13 @@ _HOLD = ("paused", "taken")
 
 
 class Bar:
-    """`does` gets what the user wants: ("say", text), ("mic",), ("stop",), ("resume",), ("mode", id), ("open", name), ("hide",), ("quit",), ("moved", x, y), ("leave",)"""
+    """`does` gets what the user wants: ("say", text), ("mic",), ("stop",), ("resume",), ("mode", id), ("open", name), ("hide",), ("quit",), ("moved", x, y), ("leave",), ("record",), ("recorded",), ("not_recorded",), ("keep",)"""
 
     def __init__(self, look: lk.Look, does: Callable[..., None], *, mode: str = "drive", hotkey: str = "Ctrl + 空格", pos: list[int] | None = None) -> None:
         self.look, self.root, self.does, self.mode, self.hotkey = look, look.root, does, mode, hotkey
         self.state, self.detail = "idle", ""
+        self.recording: tuple[int, str] | None = None  # steps so far, the last one
+        self.can_keep = False  # the last task can be saved as a routine
         self.mic = "off"
         self.level = 0.0
         self.words = ""  # what the microphone has understood so far
@@ -55,6 +57,8 @@ class Bar:
         self.dot.pack(side="left", padx=(sp(18), sp(8)))
         self.stop = look.button(self.top, "停止", lambda: self.does("stop"), "danger", size=12, height=26)
         self.resume = look.button(self.top, "继续", lambda: self.does("resume"), "primary", size=12, height=26)
+        self.recorded = look.button(self.top, "完成", lambda: self.does("recorded"), "primary", size=12, height=26)
+        self.dropped = look.button(self.top, "取消", lambda: self.does("not_recorded"), "plain", size=12, height=26)
         self.line = look.label(self.top, "", 13, "soft")
         self.line.pack(side="left", fill="x", expand=True)
         self.edge = tk.Frame(self.win, bg=c["line"], height=1, bd=0)
@@ -98,7 +102,7 @@ class Bar:
 
     def _hints(self) -> None:
         busy = self.state != "idle"
-        text = "随时可以插话纠正" if busy and self.state != "asking" else "直接回答" if self.state == "asking" else f"按 {self.hotkey} 说话，或在这里打字"
+        text = "像平时那样做一遍，做完点“完成”" if self.recording is not None else "随时可以插话纠正" if busy and self.state != "asking" else "直接回答" if self.state == "asking" else f"按 {self.hotkey} 说话，或在这里打字"
         self.hint.configure(text=text)
         if self.box.get():
             self.hint.lower(self.box)
@@ -144,6 +148,12 @@ class Bar:
         self._hints()
         self.refresh()
 
+    def set_recording(self, n: int | None, line: str = "") -> None:
+        self.recording = None if n is None else (n, line)
+        self._flash = None
+        self._hints()
+        self.refresh()
+
     def set_mic(self, state: str) -> None:
         self.mic = state
         if state == "off":
@@ -172,6 +182,9 @@ class Bar:
         """(text, color of the dot, does the dot move)"""
         if self.words:
             return self.words, "accent", True
+        if self.recording is not None:
+            n, line = self.recording
+            return f"正在录制 · {n} 步" + (f"：{line}" if line else ""), "red", True
         if self._flash and time.monotonic() < self._flash[2]:
             return self._flash[0], self._flash[1], False
         self._flash = None
@@ -188,13 +201,15 @@ class Bar:
         grow, had = bool(text), bool(self._line[0])
         self._line = text, color, moves
         look, sp = self.look, self.look.sp
-        running = self.state != "idle"
-        for btn, on in ((self.stop, running), (self.resume, self.state in _HOLD)):
+        records = self.recording is not None
+        running = self.state != "idle" and not records
+        buttons = ((self.stop, running), (self.dropped, records), (self.recorded, records), (self.resume, self.state in _HOLD and not records))
+        for btn, on in buttons:
             if on and not btn.winfo_manager():
-                btn.pack(side="right", padx=(sp(6), sp(12) if btn is self.stop else 0), before=self.line)
+                btn.pack(side="right", padx=(sp(6), sp(12) if btn in (self.stop, self.dropped) else 0), before=self.line)
             elif not on and btn.winfo_manager():
                 btn.pack_forget()
-        room = sp(WIDTH - 60) - (sp(66) if running else 0) - (sp(66) if self.state in _HOLD else 0)
+        room = sp(WIDTH - 60) - sp(66) * sum(on for _, on in buttons)
         shown = text
         if self.words:  # the newest words matter
             f = look.font(13)
@@ -397,7 +412,9 @@ class Bar:
         self._list([(t, more, m == self.mode, lambda m=m: self.does("mode", m)) for m, t, more in MODES], 290)
 
     def open_menu(self) -> None:
-        self._list([("历史记录", "", False, lambda: self.does("open", "history")), ("看看发了什么", "", False, lambda: self.does("open", "sent")), ("设置", "", False, lambda: self.does("open", "settings")),
+        keep = [("把刚才的任务存成流程", "", False, lambda: self.does("keep"))] if self.can_keep else []
+        record = [] if self.recording is not None else [("录制示范", "你做一遍，它学会", False, lambda: self.does("record"))]
+        self._list([*keep, *record, ("流程和捷径", "", False, lambda: self.does("open", "flows")), ("历史记录", "", False, lambda: self.does("open", "history")), ("看看发了什么", "", False, lambda: self.does("open", "sent")), ("设置", "", False, lambda: self.does("open", "settings")),
                     ("隐藏悬浮条", f"按 {self.hotkey} 会再出现", False, lambda: self.does("hide")), ("退出随声", "", False, lambda: self.does("quit"))], 210)
 
     def handles(self) -> set[int]:

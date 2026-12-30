@@ -151,8 +151,9 @@ class App:
             self._slow = now
             if self.cards.active:
                 self.cards.tick(now)
-            if (page := self.pages.get("history")) is not None:
-                page.tick()
+            for name in ("history", "flows"):
+                if (page := self.pages.get(name)) is not None:
+                    page.tick()
             if self.once is not None and self.once.told_to_quit():
                 self.quit()
                 return
@@ -202,6 +203,19 @@ class App:
             self.bar.flash(note if note and len(note) <= 30 else "完成", "green")
         elif note:
             self.cards.notice(note, "warn" if state == "failed" else "info")
+
+    def on_kept(self, _ts: float) -> None:
+        self.bar.can_keep = True
+        self.cards.offer("保存为流程", lambda: self.does("keep"))
+
+    def on_recording(self, n: int | None, line: str = "") -> None:
+        self.bar.set_recording(n, line)
+        if n is not None and self.bar.hidden:
+            self.bar.show()
+
+    def on_draft(self, script: Any, goal: str) -> None:
+        self.open("flows")
+        self.pages["flows"].open(script, goal, fresh=True)
 
     def on_heard(self, text: str, final: bool) -> None:
         self.bar.hear(text, final)
@@ -309,9 +323,21 @@ class App:
             e.call(e.leave_box)
         elif what == "open":
             self.open(args[0])
+        elif what in ("record", "recorded", "not_recorded", "keep"):
+            if what == "record" and (page := self.pages.get("flows")) is not None:
+                page.win.iconify()  # out of the way; it comes back with the result
+            e.call({"record": e.record_start, "recorded": e.record_finish, "not_recorded": e.record_cancel, "keep": e.flow_from_task}[what])
         elif what == "hide":
             self.bar.hide()
         elif what == "quit":
+            self._ask_to_quit()
+
+    def _ask_to_quit(self) -> None:
+        """Asks only when something would be lost."""
+        from tkinter import messagebox
+
+        page = self.pages.get("flows")
+        if page is None or not page.unsaved or messagebox.askyesno("还没有保存", "有流程还没有保存，退出就没有了。要退出吗？", parent=page.win, default="no"):
             self.quit()
 
     def open(self, name: str, tab: str = "") -> None:
@@ -328,7 +354,11 @@ class App:
         if name == "settings":
             page = pages.SettingsPage(self.look, self.engine, tab=tab or "model", on_close=gone, on_open=self.open, kept_out=lambda: self.bar.win.kept_out and self.canvas.kept_out, restart=self.restart)
         elif name == "history":
-            page = pages.HistoryPage(self.look, self.engine, on_close=gone, again=lambda title: self.does("say", title))
+            page = pages.HistoryPage(self.look, self.engine, on_close=gone, again=lambda title: self.does("say", title), keep=lambda ts: self.engine.call(self.engine.flow_from_task, ts))
+        elif name == "flows":
+            import flows
+
+            page = flows.FlowsPage(self.look, self.engine, on_close=gone, record=lambda: self.does("record"))
         else:
             page = pages.SentPage(self.look, self.engine, on_close=gone)
         self.pages[name] = page
@@ -336,10 +366,12 @@ class App:
 
     def _dress_again(self, s: Settings) -> None:
         """Other colors: make every window anew."""
-        opened = {n: getattr(p, "tab", "") for n, p in self.pages.items()}
-        for page in list(self.pages.values()):
-            page.close()
+        opened, before = {n: getattr(p, "tab", "") for n, p in self.pages.items()}, self.pages.get("flows")
+        if before is not None:
+            before._take()
+        self._close_pages()
         state, hidden = (self.bar.state, self.bar.detail, self.bar.mic), self.bar.hidden
+        recording, keep = self.bar.recording, self.bar.can_keep
         self.cards.close()
         self.canvas.close()
         self.bar.close()
@@ -347,18 +379,25 @@ class App:
         self._build(s)
         self.bar.set_mic(state[2])
         self.bar.set_state(*state[:2])
+        self.bar.can_keep = keep
+        self.bar.set_recording(*(recording or (None,)))
         if not hidden:
             self.bar.show()
         for name, tab in opened.items():
             self.open(name, tab)
+        if before is not None:
+            self.pages["flows"].take_over(before)
+
+    def _close_pages(self) -> None:
+        for name, page in list(self.pages.items()):
+            page.close(**({"ask": False} if name == "flows" else {}))
 
     # ------------------------------------------------------------------ the end
     def quit(self) -> None:
         if self._closing:
             return
         self._closing = True
-        for page in list(self.pages.values()):
-            page.close()
+        self._close_pages()
         for w in self.root.winfo_children():
             if isinstance(w, tk.Toplevel):
                 w.withdraw()
