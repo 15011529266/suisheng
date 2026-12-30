@@ -146,10 +146,14 @@ _IN_ORDER = re.compile(r"^按(?:照)?.+(?:排(?:序|列|好|一下)?|分(?:组|�
 _NUMBERED = _full(r"(双击|右键(?:点击|单击|点)?|右击|点击|点选|单击|点一?下|点|按一?下|选择|选|click)?\s*(?:编号|号码|@|#|number )?\s*([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*号?")
 
 _CHAT = re.compile(
-    r"(?:用微信|在微信(?:上|里)?|微信上?)?(?:给|跟|向)(?P<who>[^，,。：:\"“]{1,20}?)(?:的?微信)?(?:发(?:送)?(?:一?条|个|一个)?(?:微信(?:消息)?|消息|信息|讯息)?(?:说|告诉(?:他|她|对方)?|内容(?:是|为)?)?|说(?!法|明(?![天早晚年日后儿晨午]))(?:一声|一下)?|微信(?:说|留言))[：:，, ]*(?P<what>\S.*)", re.S)
+    r"(?:(?:打开|用)微信[，,]?(?:然后)?|在微信(?:上|里)?|微信上?)?(?:给|跟|向)(?P<who>[^，,。：:\"“]{1,20}?)(?:的?微信)?(?:发(?:送)?(?:一?条|个|一个)?(?:微信(?:消息)?|消息|信息|讯息)?(?:说|告诉(?:他|她|对方)?|内容(?:是|为)?)?|说(?!法|明(?![天早晚年日后儿晨午]))(?:一声|一下)?|微信(?:说|留言))[：:，, ]*(?P<what>\S.*)", re.S)
 _WORK = re.compile(r"写|邮件|短信|电话|文档|表格|幻灯片|文件夹|生成|准备|整理|(?:加|做|画|建|插入|填|列|算)(?:上|好|个|一|几|张|份|条|列|行)")  # "给小李写封邮件说…" is a job, not a message
 _NOT_WHO = re.compile(r"^(?:我|你|他|她|它|我们|你们|他们|她们|大家|别人|对方|人家|咱们?|电脑|这个|那个|文件|图片)$")
 _NOT_WHAT = re.compile(r"^(?:邮件|短信|电子邮件|e-?mail|文件|图片|照片|截图|视频|语音|位置|定位|红包|转账|表情包?|链接|名片|附件|通知|公告|朋友圈|微博|qq消息|钉钉|飞书|个|一个|一下|过去|一份|一张|这个|那个|刚才|昨天的|今天的(?:文件|图片|照片))", re.I)
+
+_BROWSE = _full(r"(?:打开|用|在)浏览器(?:上|里)?[，,]?\s*(?:然后|再|并|去)?\s*(?:上网)?(?:搜索?|查(?:找|询)?|找)(?:一下|一搜|一查)?[：:，, ]*(.{1,200})")
+_CLOCK = _full(r"(?:(?:现在|当前|目前)(?:是)?)?(?:几点(?:钟|几分)?|(?:什么|啥)时(?:间|候))|(?:看看?|报)(?:一下)?时间|what time is it")
+_DATE = _full(r"今天(?:是)?(?:几月)?(?:几[号日]|星期几|周几|礼拜几|什么日子)|what(?:'s| is) the date(?: today)?")
 
 _SPOKEN_KEYS = {
     "回车": "enter", "确认键": "enter", "空格": "space", "退格": "backspace", "删除": "delete", "制表": "tab", "退出": "escape", "取消键": "escape", "上": "up", "下": "down", "左": "left", "右": "right",
@@ -261,6 +265,10 @@ def _match(s: str) -> Intent | None:
         page = SETTINGS.get(m.group(1).lower().replace("-", "").replace(" ", ""))
         if page:
             return Intent("settings", page, more=m.group(1))
+    if _CLOCK.fullmatch(s) or _DATE.fullmatch(s):
+        return Intent("clock", "date" if _DATE.fullmatch(s) else "time")
+    if m := _BROWSE.fullmatch(s):
+        return Intent("search", "", more=m.group(1).strip())
     if m := _WEB.fullmatch(s):
         return Intent("search", (m.group(2) or "").lower(), more=(m.group(1) or m.group(3) or m.group(4)).strip())
     if (m := _SITE.fullmatch(s)) and find_site(m.group("site")):
@@ -304,3 +312,73 @@ def _match(s: str) -> Intent | None:
 def _click_kind(word: str | None) -> str:
     w = (word or "").lower()
     return "double_click" if "双" in w or "double" in w else "right_click" if "右" in w or "right" in w else "click"
+
+
+# ------------------------------------------------------------------ several things in one sentence
+_VERB = r"(?:打开|启动|输入|按(?!照|时)|点(?!外卖|餐|菜)|搜|把|关|切|复制|粘贴|保存|全选|截|播放|放|最[大小]化|[往向][上下左右]|新建|刷新|返回|回到)"
+_THEN = re.compile(rf"[，,。；;、\s]*(?:然后|接着|随后|之后|并且|顺便|最后|\bthen\b)(?:再|就)?[，,：:\s]*|[，,。；;]+\s*(?:再|就|并|同时|也)?\s*|(?<=\S)再(?={_VERB})", re.I)
+_STRONG = re.compile(r"然后|接着|随后|之后|并且|顺便|最后|再|then", re.I)
+# What follows changes or takes back what was said before it, so nothing may be done yet.
+_NOT_YET = re.compile(r"^(?:不|别|没|算了|等|如果|要是|除了|但|而|因为|所以|的|吗|呢|还是|或者?|我(?:说错|是说)|错了|先)")
+_LINKS = frozenset({"open", "close", "url", "folder", "settings", "search", "keys", "browser", "window", "volume", "brightness", "mute", "media", "scroll", "click", "type", "chat", "screenshot"})
+_LOOK_THERE = re.compile(r"^(?:搜索?|查(?:找|询)?|找)(?:一下|一搜|一查)?[：:，, ]*(.{1,200}?)[。.!！?？]*$")
+_AFTER_TEXT = frozenset({"keys", "click"})
+MOST_LINKS = 8
+
+
+@dataclass(frozen=True)
+class Chain:
+    steps: tuple[tuple[str, Intent], ...]  # what this computer can do by itself, in this order
+    more: bool = False  # what comes after them takes a model
+
+
+def chain(text: str, *, voice: bool = False) -> Chain | None:
+    """ "打开记事本，输入你好，然后保存" -> three intents. None when it is one thing, or nothing here is certain."""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 600 or "\n" in raw:
+        return None
+    rest, steps, one = _LEAD.sub("", raw, count=1) or raw, [], False
+    while rest and len(steps) < MOST_LINKS:
+        cut = _first(rest, voice, started=bool(steps))
+        if cut is None:
+            last = parse(rest, voice=voice)
+            if last is not None and last.kind in _LINKS and not (last.kind in ("type", "open") and steps and _open_end(rest)):
+                steps.append((rest.strip(), last))
+                rest = ""
+            break
+        clause, intent, rest = cut
+        steps.append((clause, intent))
+        if intent.kind in ("open", "url") and (m := _LOOK_THERE.match(rest)):  # "打开淘宝，搜一下键盘" is one thing
+            end = next((x for x in _THEN.finditer(m.group(1)) if x.start() and _STRONG.search(x.group())), None)
+            what, after = (m.group(1)[: end.start()], m.group(1)[end.end() :]) if end else (m.group(1), "")
+            there = parse(f"打开{intent.arg}搜索{what}", voice=voice)
+            if there is not None and there.kind == "search":
+                steps[-1], rest, one = (f"{clause}，搜索{what}", there), after, True
+    if not steps or (len(steps) + bool(rest) < 2 and not one) or _NOT_YET.match(rest):
+        return None
+    return Chain(tuple(steps), bool(rest))
+
+
+def _first(s: str, voice: bool, *, started: bool) -> tuple[str, Intent, str] | None:
+    """The first thing in `s` that is complete by itself, and what comes after it."""
+    for m in _THEN.finditer(s):
+        clause, after = s[: m.start()].strip(), s[m.end() :].strip()
+        if not clause or not after.strip(" 。.!！?？~～，,"):
+            continue
+        intent = parse(clause, voice=voice)
+        if intent is None or intent.kind not in _LINKS or intent.kind == "chat":
+            continue  # a message goes on to the end of the sentence
+        if intent.kind in ("type", "search"):  # so does a text, unless what follows can only be an order
+            nxt = _first(after, voice, started=True)
+            order = nxt[1] if nxt is not None else parse(after, voice=voice)
+            if intent.kind == "type" and (not _STRONG.search(m.group()) or order is None or order.kind not in _AFTER_TEXT):
+                continue
+            if intent.kind == "search" and not _STRONG.search(m.group()) and (order is None or order.kind in ("type", "search", "chat")):
+                continue
+        return clause, intent, after
+    return None
+
+
+def _open_end(s: str) -> bool:
+    """A text or a name with "然后 …" in it: only a model can tell where it ends."""
+    return any(_STRONG.search(m.group()) for m in _THEN.finditer(s))

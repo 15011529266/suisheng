@@ -19,10 +19,13 @@ from PIL import Image, ImageTk
 
 if __package__:
     from . import look as lk
+    from .sayings import ANY_TIME, SAYINGS
 else:
     import look as lk
+    from sayings import ANY_TIME, SAYINGS
 
 from skydive_agent.actions.desk import APP_NAMES
+from skydive_agent.app import startup
 from skydive_agent.app.update import PAGE
 from skydive_agent.app.version import VERSION
 from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, USES, WEB, Settings, VendorChoice
@@ -397,12 +400,15 @@ class SettingsPage(Page):
         look, s = self.look, self.s
         panel = self.section("听")
         look.dropdown(self.row(panel, "热键", "短按开关麦克风，按住说话、松开就发"), list(HOTKEYS.items()), s.hotkey, lambda v: self.put(hotkey=v)).pack()
-        look.segmented(self.row(panel, "麦克风什么时候关", "“说完自动关”：没人说话 8 秒后关掉"), list(LISTEN.items()), s.listen, lambda v: (self.put(listen=v), self.draw())).pack()
+        look.segmented(self.row(panel, "麦克风什么时候开", {"short": "按热键打开，没人说话 8 秒后自动关掉", "wake": "先叫一声“随声”，再说要做什么", "always": "按热键打开，再按一次才关"}[s.listen]),
+                       list(LISTEN.items()), s.listen, lambda v: (self.put(listen=v), self.draw())).pack()
+        if s.listen == "wake":
+            look.label(panel, "麦克风会一直开着，识别都在这台电脑上完成。没有叫“随声”时听到的话当场丢掉，不保存，也不发给任何模型。任务进行中说“停”或“暂停”不用先叫它。", 13, "soft", width=look.sp(560)).pack(anchor="w", pady=(0, look.sp(8)))
         devices = [("", "跟随 Windows 设置"), *((d, d) for d in self.engine.microphones())]
         if s.microphone and s.microphone not in dict(devices):
             devices.append((s.microphone, f"{s.microphone}（没有插上）"))
         look.dropdown(self.row(panel, "用哪个麦克风"), devices, s.microphone, lambda v: self.put(microphone=v), width=280).pack()
-        lk.TextBox(look, self.row(panel, "常用词", "人名、公司名、软件名，每行一个。读音一样时优先写成这些", below=True), s.words, lambda v: self.put(words=v), width=580, rows=3, hint="例如：张珊").pack(anchor="w")
+        lk.TextBox(look, self.row(panel, "常用词", "人名、公司名、软件名，每行一个。读音一样时优先写成这些。你改正过的词会自动加进来", below=True), s.words, lambda v: self.put(words=v), width=580, rows=3, hint="例如：张珊").pack(anchor="w")
         look.label(panel, "语音识别在这台电脑上完成，录音不会上传，也不会保存。", 12, "faint").pack(anchor="w", pady=(0, look.sp(8)))
         panel = self.section("读")
         look.switch(self.row(panel, "把回答读出来", "只在你用语音下指令时读", room=480), s.speak, lambda on: self.put(speak=on)).pack()
@@ -605,6 +611,10 @@ class SettingsPage(Page):
         self.news_changed()
         more = "打开随声时查一次，之后每 6 小时查一次。只到 GitHub 上看版本号，不发送你的任何内容" if s.use != "local" else "现在选的是“只用本地”，所以不会自动查。可以点上面的按钮自己查"
         look.switch(self.row(panel, "有新版时告诉我", more, room=440), s.look_for_updates, lambda v: self.put(look_for_updates=v)).pack()
+        panel = self.section("平时")
+        if startup.command() or startup.is_on():
+            look.switch(self.row(panel, "开机时自动打开", "安静地打开，不弹窗口", room=480), startup.is_on(), startup.switch).pack()
+        look.switch(self.row(panel, "不用时缩成小按钮", "没事做 8 秒后只留下麦克风，鼠标移上去就展开", room=480), s.shrink, lambda on: self.put(shrink=on)).pack()
         panel = self.section("外观")
         look.segmented(self.row(panel, "颜色"), [("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色")], s.theme, lambda v: self.put(theme=v)).pack()
         panel = self.section("这台电脑")
@@ -705,6 +715,37 @@ class HistoryPage(Page):
     def _toggle(self, ts: float) -> None:
         self._opened ^= {ts}
         self.draw()
+
+
+class HelpPage(Page):
+    """What can be said. A click puts the sentence into the box of the bar: seen, changed if necessary, sent with Enter."""
+
+    def __init__(self, look: lk.Look, *, on_close: Callable[[], None] = lambda: None, pick: Callable[[str], None] = lambda text: None, hotkey: str = "Ctrl + 空格") -> None:
+        super().__init__(look, "随声 能说什么", 640, 620, on_close)
+        sp = look.sp
+        inner = look.scroll(self.win, pad=16)
+        look.label(inner, f"按 {hotkey} 说，或者点一句放进输入框，按回车就做。不用一字不差，意思对就行。", 13, "soft", width=sp(570)).pack(anchor="w", padx=sp(4), pady=(sp(14), 0))
+        for title, more, model, examples in SAYINGS:
+            head = look.frame(inner)
+            head.pack(fill="x", padx=sp(4), pady=(sp(16), sp(7)))
+            look.label(head, title, 14, bold=True).pack(side="left")
+            look.label(head, "　".join(x for x in (more, "" if model else "不用 AI") if x), 12, "faint").pack(side="left", padx=(sp(10), 0))
+            self._row(inner, [(text, lambda text=text: pick(text)) for text in examples])
+        look.label(inner, "做事的时候随时能说", 14, bold=True).pack(anchor="w", padx=sp(4), pady=(sp(16), sp(7)))
+        look.label(inner, "　".join(f"“{x}”" for x in ANY_TIME), 13, "soft", width=sp(570)).pack(anchor="w", padx=sp(4))
+        look.label(inner, "听错了？在输入框里按 ↑ 找回那句话，改好按回车，改过的词会记住。不想每次按热键？在“设置 → 语音”里选“叫‘随声’才应”。", 13, "soft", width=sp(570)).pack(anchor="w", padx=sp(4), pady=(sp(10), sp(20)))
+        inner.adopt()  # type: ignore[attr-defined]
+
+    def _row(self, inner: tk.Frame, items: list[tuple[str, Callable[[], None]]]) -> None:
+        """Buttons one after the other, in as many lines as they need."""
+        look, sp, used, line = self.look, self.look.sp, 0, None
+        for text, act in items:
+            width = look.font(13).measure(text) + sp(28)
+            if line is None or used + width > sp(585):
+                line, used = look.frame(inner), 0
+                line.pack(fill="x", padx=sp(4), pady=(0, sp(7)))
+            look.button(line, text, act, "plain").pack(side="left", padx=(0, sp(7)))
+            used += width + sp(7)
 
 
 def cost(e: Any) -> str:

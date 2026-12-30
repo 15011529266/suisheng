@@ -9,9 +9,11 @@ The window side calls `submit`, `answer`, `apply` … from its own thread and re
     say      text                       an answer to show (and maybe read aloud)
     ask      text                       a question the user answers in words
     task     title, state, note         running | done | failed | stopped
+    retitle  title                      the running task got longer
+    learned  word                       from a correction: written like this from now on
     heard    text, final                words from the microphone
     added    text, kind                 an instruction that went into the running task
-    mic      state                      off | on | hearing
+    mic      state                      off | on | hearing | standby (open, but only the name counts)
     card     id, Card / card_gone id    a question with buttons
     annotate shape, rect, text, number, hwnd    hwnd: the window it belongs to
     numbers  [(number, rect)], hwnd     an empty list hides them
@@ -20,7 +22,7 @@ The window side calls `submit`, `answer`, `apply` … from its own thread and re
     setup    text                       a model has to be chosen first
     settings Settings                   changed by the engine
     outside                             a tool from outside connected, failed or changed what it offers
-    open     name                       settings | sent | history | flows, asked for in words
+    open     name                       settings | sent | history | flows | help, asked for in words
     recording n, line                   the user shows how something is done; n None: over
     draft    Script, goal               a routine to look at, name and save
     kept     ts                         this finished task can be saved as a routine
@@ -47,9 +49,9 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from ..actions.desk import Desk
+from ..actions.desk import APP_NAMES, Desk
 from ..agent.pilot import Card, Pilot, PilotSettings, PilotUI
-from ..agent.steering import Instruction, classify, half_heard, tidy
+from ..agent.steering import Instruction, classify, half_heard, says_nothing, tidy
 from ..config import ASRConfig
 from ..llm.catalog import VENDORS, ModelSettings, create_model
 from ..llm.chatgpt import Account, pick
@@ -63,7 +65,7 @@ from ..skills.dictation import is_start, is_stop
 from ..skills.intents import parse
 from ..skills.outside import Outside, State
 from ..skills.router import Skills
-from ..skills.sites import find_site
+from ..skills.sites import SITES, find_site
 from ..skills.sound import alike
 from ..workflows.polish import Advice, advise
 from ..workflows.recorder import Recorder, unfinished
@@ -72,12 +74,15 @@ from ..workflows.trail import Trace, steps_of, without_secrets
 from ..workflows.trail import tidy as tidy_steps
 from .hotkey import Hotkey
 from .settings import HOTKEYS, MODES, Settings, Store
-from .speaker import Speaker
+from .speaker import Speaker, chime
 from .update import EVERY_S, FIRST_LOOK_S, News, Release, UpdateError, Updater
-from .voice import Listener, MicError, Microphone
+from .voice import Listener, MicError, Microphone, called, lesson
 
 HOLD_S = 0.35  # a key held longer than this is "hold to talk"
 IDLE_MS = 8000  # with nothing said for this long the microphone is released
+JOIN_S = 1.2  # a pause up to this long after a sentence that counted as finished was only a breath
+CARD_S = 20.0  # that long a question may be answered without the name first
+DEAD_S = 6.0  # an open microphone that is silent for this long is gone
 LANGUAGE = "zh"  # left to itself the recognizer takes short or noisy words for Japanese or Korean; English and Cantonese still work
 NO_MODEL = "还没有选择模型。打开设置，选一个并填好 key"
 SEARCH = ("百度", "必应", "谷歌", "搜狗", "360搜索")
@@ -89,12 +94,14 @@ _MODE = re.compile(r"^(?:请|帮我)?(?:(?P<verb>切换?(?:到|成|为)?|改[成
 _MODE_NAMES = {"接管": "drive", "直接操作": "drive", "先看计划": "plan", "看计划": "plan", "计划": "plan"}
 _OPEN = ((re.compile(r"^(?:打开|看看?|显示)?随声的?设置$"), "settings"), (re.compile(r"^(?:给我|让我)?(?:看看|打开|显示)?(?:你|随声|都)*(?:发了|发出去了?|发送了?|传了)(?:些|了)?什么(?:出去|给云端|给AI)?$", re.I), "sent"),
          (re.compile(r"^(?:打开|看看?|显示)(?:随声的?)?(?:任务)?历史(?:记录)?$"), "history"),
-         (re.compile(r"^(?:(?:打开|看看?|显示)(?:随声的?)?(?:我的)?(?:流程|捷径)(?:列表|和捷径)?|我的流程|流程列表)$"), "flows"))
+         (re.compile(r"^(?:(?:打开|看看?|显示)(?:随声的?)?(?:我的)?(?:流程|捷径)(?:列表|和捷径)?|我的流程|流程列表)$"), "flows"),
+         (re.compile(r"^(?:你|随声)(?:都|还)?(?:能|会|可以)(?:帮我)?(?:做|干|听懂|说)(?:些|点)?(?:什么|啥)(?:事|呢|呀|啊)?$|^(?:我)?(?:都|还)?(?:能|可以)(?:对你|跟你)?说(?:些)?(?:什么|啥)$|^随声(?:怎么用|的?(?:帮助|用法|说明))$"), "help"))
 _RECORD = re.compile(r"^(?:开始)?录制(?:一个|一段)?(?:示范|流程|操作)$|^开始录制$|^我(?:来)?(?:给你)?(?:示范|演示)一遍$")
 _RECORDED = re.compile(r"^(?:完成|好了|录好了?|录完了?|做完了?|我做完了|(?:停止|结束|完成)(?:录制|示范)|finish(?:ed)?|done)$", re.I)
 _NOT_RECORDED = re.compile(r"^(?:取消|算了|不录了|别录了|取消(?:录制|示范)|cancel)$", re.I)
 _KEEP = re.compile(r"^(?:把)?(?:刚才|刚刚|上一?个|上次|这个|这次)?(?:的)?(?:任务|操作|步骤|这些)?(?:保存|存|记)(?:成|为|下来作为)(?:一个)?(?:流程|剧本|捷径)$")
 _UPDATE = re.compile(r"^(?:请|帮我)?(?:(?P<only_look>检查|看)(?:一下|看|下)?随声(?:的|有没有)?(?:更新|新版本?|升级)|(?:把)?随声(?:自己)?(?:更新|升级)(?:一下|到最新(?:版本?)?)?|(?:更新|升级)(?:一下)?随声(?:到最新(?:版本?)?)?)(?:吧|了吗|吗)?$")
+_AGAIN = re.compile(r"^(?:请|帮我)?(?:再(?:做|来|试|执行|跑|弄)(?:一次|一遍|一下|一回)|重试(?:一次|一下)?|重新(?:做|来|执行)(?:一次|一遍)?|try again|again)(?:吧|啊)?$", re.I)
 TRAILS = 20  # that many finished tasks can still be saved as a routine
 _HUSH = re.compile(r"^(?:别念了|不要念了|别读了|不用念了|闭嘴|安静(?:一下|点)?|别说话了?|stop talking|be quiet)$", re.I)
 _DEAF = re.compile(r"^(?:关(?:闭|掉)?麦克风|别听了|不用听了|停止听|stop listening)$", re.I)
@@ -127,6 +134,7 @@ class Parts:
     microphone: Any = None
     speaker: Any = None
     hotkey: Any = None
+    chime: Callable[[], None] = chime
 
 
 def windows_parts(engine: Engine, shield: Shield) -> Parts:
@@ -173,6 +181,14 @@ class Engine(PilotUI):
         self._mic_was_on = False
         self._jobs: set[asyncio.Task[Any]] = set()
         self._recognizer: Any = None
+        self._last_goal = ""  # to do it once more
+        self._spoken_goal = False  # the running task was asked for aloud
+        self._began = self._ended = self._pause = 0.0  # of what was said last, and before it
+        self._awake_until = 0.0  # in "wake" mode: until then no name is needed
+        self._for_us = True  # what is being said now is meant for SuiSheng
+        self._dozed = False
+        self._deaf = False  # the user has closed the microphone; it stays closed
+        self._audio_at = 0.0
         self._told_at = -100.0
         self.updater = Updater(self.store.folder / "update")
         self.news = News()
@@ -238,12 +254,13 @@ class Engine(PilotUI):
         self.skills.outside.use(s.outside, offline=s.use == "local")
         self._later(self._warm_up())
         self._later(self._watch_updates())
+        self._later(self._keep_listening())
 
     def _make_listener(self, parts: Parts) -> Listener:
         score, forget = parts.score, parts.forget
         if score is None:
             score, forget = _speech_detector()
-        listener = Listener(score, parts.recognize or self._transcribe, started=self._speech_began, heard=lambda text: self.emit("heard", text, False), sentence=self._sentence, noise=self._only_noise,
+        listener = Listener(score, parts.recognize or self._transcribe, started=self._speech_began, heard=self._partly, sentence=self._sentence, noise=self._only_noise,
                             complete=self._is_complete, spoken=lambda: self.speaker.audible, forget=forget)
         listener.words = list(self.settings.words)
         return listener
@@ -486,6 +503,9 @@ class Engine(PilotUI):
             self.speaker.stop()
         if old.hotkey != s.hotkey and sys.platform == "win32" and not await asyncio.to_thread(self.hotkey.set, s.hotkey):
             self.emit("notice", f"{HOTKEYS[s.hotkey]} 已经被别的软件占用，请换一个热键", "warn")
+        if old.listen != s.listen and "wake" in (old.listen, s.listen):
+            self._deaf, self._awake_until = False, 0.0
+            await (self._open_mic() if s.listen == "wake" else self.close_mic())
         await self._save()
 
     async def _save(self) -> None:
@@ -521,7 +541,51 @@ class Engine(PilotUI):
         else:
             self._by_voice = True
         self.speaker.stop()
+        if source == "voice" and self._goes_on(text):
+            self.pilot.go_on_saying(text)
+            return
+        if not self.pilot.busy:
+            self._last_goal, self._spoken_goal = text, source == "voice"
         await self.pilot.submit(text, source=source)
+
+    def _goes_on(self, text: str) -> bool:
+        """The user took a breath in the middle of the sentence, and the first part counted as the whole."""
+        return self._spoken_goal and self._pause < JOIN_S and self.pilot.untouched and not self._cards and classify(text)[0] == "correct" and not says_nothing(text)
+
+    async def correct(self, heard: str, meant: str) -> None:
+        """The user has put a misheard sentence right. What it had started is dropped."""
+        if (word := lesson(heard, meant, self._names())) and word not in self.settings.words:
+            self.settings.words = [*self.settings.words, word][-300:]
+            self.listener.words = list(self.settings.words)
+            self._later(self._save())
+            self.emit("settings", deepcopy(self.settings))
+            self.emit("learned", word)
+        part = heard.strip(" 。.，,")
+        if self.pilot.busy and part and part in self._last_goal:  # not when it was a remark on the way
+            if part != self._last_goal.strip(" 。.，,"):
+                meant = self._last_goal.replace(part, meant.strip(" 。.，,"))
+            self.pilot.queue.clear()
+            self.pilot.stop("按你改的重新做")
+            await self.pilot.wait()
+        await self.submit(meant, "text")
+
+    def forget_word(self, word: str) -> None:
+        self.settings.words = [w for w in self.settings.words if w != word]
+        self.listener.words = list(self.settings.words)
+        self._later(self._save())
+        self.emit("settings", deepcopy(self.settings))
+
+    @property
+    def last_goal(self) -> tuple[str, bool]:
+        """What was asked for last, and whether aloud."""
+        return self._last_goal, self._spoken_goal
+
+    async def once_more(self) -> None:
+        if self._last_goal and not self.pilot.busy:
+            await self.submit(self._last_goal, "voice" if self._spoken_goal else "text")
+
+    def _names(self) -> list[str]:
+        return [*self.skills.programs.names(), *APP_NAMES.values(), *(site[0] for site in SITES)]
 
     def _give_focus_back(self) -> None:
         """The sentence was typed into SuiSheng, but it is meant for the window behind it."""
@@ -541,13 +605,18 @@ class Engine(PilotUI):
         elif _HUSH.match(s):
             self.speaker.stop()
         elif _DEAF.match(s):
+            self._deaf = True
             await self.close_mic()
+            if self.settings.listen == "wake":
+                self.emit("notice", f"麦克风关了，叫“随声”也听不到。按 {HOTKEYS[self.settings.hotkey]} 再打开", "info")
         elif _RECORD.match(s):
             await self.record_start()
         elif _KEEP.match(s):
             self.flow_from_task()
         elif m := _UPDATE.match(s):
             self.update_look(asked=True, go=not m["only_look"])
+        elif _AGAIN.match(s) and self._last_goal and not self.pilot.busy:
+            await self.once_more()
         else:
             return False
         return True
@@ -637,6 +706,12 @@ class Engine(PilotUI):
         if self.settings.speak and self._by_voice:
             self.speaker.say(text, voice=self.settings.voice, speed=self.settings.speed)
 
+    def retitle(self, title: str) -> None:
+        self._last_goal, title = title, self.shield.vault.mask(title)
+        if self.history and self.history[0].state == "running":
+            self.history[0].title = title
+        self.emit("retitle", title)
+
     def task(self, title: str, state: str, note: str = "") -> None:
         note, title = self.shield.vault.mask(note), self.shield.vault.mask(title)
         if state == "running":
@@ -647,6 +722,7 @@ class Engine(PilotUI):
             self._keep_trail(self.history[0])
             self._later(asyncio.to_thread(self._save_history))
             self.listener.quiet_ms = 0
+            self._stay_awake()
         self.emit("task", title, state, note)
 
     def annotate(self, shape: str, rect: Any, text: str = "", number: int = 0) -> None:
@@ -769,6 +845,7 @@ class Engine(PilotUI):
     async def choose(self, card: Card) -> str:
         cid, answer = next(self._ids), asyncio.get_running_loop().create_future()
         self._cards[cid] = card, answer
+        self._stay_awake(CARD_S)
         self.emit("card", cid, card)
         try:
             return await asyncio.wait_for(answer, card.timeout_s)
@@ -887,25 +964,74 @@ class Engine(PilotUI):
         """0..1, for the meter."""
         return max(0.0, min(1.0, (self.listener.level + 60) / 45)) if self._ready.is_set() and self.mic.is_open else 0.0
 
+    @property
+    def dozing(self) -> bool:
+        """The microphone is open, but nobody has called: what is said is not for SuiSheng."""
+        return (self.settings.listen == "wake" and time.monotonic() >= self._awake_until and not self.listener.held
+                and not (self.pilot.asking or self.pilot.dictating or self.recorder is not None))
+
+    def _mic_state(self) -> str:
+        return "off" if not self.mic.is_open else "standby" if self.dozing else "on"
+
+    def _stay_awake(self, seconds: float = IDLE_MS / 1000) -> None:
+        if self.settings.listen == "wake" and (self._awake_until or not self.dozing):
+            self._awake_until = max(self._awake_until, time.monotonic() + seconds)
+
+    async def _wake(self) -> None:
+        """Somebody has called, or pressed the key."""
+        self._deaf, self._awake_until = False, time.monotonic() + IDLE_MS / 1000
+        if not self.mic.is_open:
+            await self._open_mic()
+        else:
+            self.emit("mic", "on")
+            if not self.pilot.busy:
+                self._later(self._get_ready())
+
+    def _doze(self) -> None:
+        self._awake_until = 0.0
+        self.emit("mic", self._mic_state())
+
+    async def _keep_listening(self) -> None:
+        """For the name the microphone has to be open all the time, also after a headset was plugged in or the computer has slept."""
+        told = False
+        while True:
+            await asyncio.sleep(2.0)
+            if self.settings.listen != "wake" or self._deaf or self._recognizer is None and self.parts.recognize is None:
+                continue
+            if self.mic.is_open and time.monotonic() - self._audio_at < DEAD_S:
+                told = False
+                continue
+            await asyncio.to_thread(self.mic.close)
+            await self._open_mic(quiet=told)
+            told = not self.mic.is_open
+
     async def toggle_mic(self) -> None:
-        if self.mic.is_open:
+        if self.settings.listen == "wake" and self.mic.is_open:
+            if self.dozing:
+                await self._wake()
+            else:
+                self.listener.finish()
+                self._doze()
+        elif self.mic.is_open:
             self.listener.finish()
             await self.close_mic()
         else:
-            await self._open_mic()
+            await self._wake()
 
-    async def _open_mic(self) -> None:
+    async def _open_mic(self, *, quiet: bool = False) -> None:
         if self.mic.is_open:
             return
         self.listener.reset()
         try:
             await asyncio.to_thread(self.mic.open)
         except MicError as exc:
-            self.emit("notice", str(exc), "warn")
-            self.emit("mic", "off")
+            if not quiet:
+                self.emit("notice", str(exc), "warn")
+                self.emit("mic", "off")
             return
-        self.emit("mic", "on")
-        if not self.pilot.busy:
+        self._audio_at = time.monotonic()
+        self.emit("mic", self._mic_state())
+        if not self.pilot.busy and not self.dozing:
             self._later(self._get_ready())
 
     async def _get_ready(self) -> None:
@@ -937,23 +1063,22 @@ class Engine(PilotUI):
         self.emit("mic", "off")
 
     async def _key_down(self) -> None:
-        self._mic_was_on = self.mic.is_open
+        self._mic_was_on = self.mic.is_open and not self.dozing
         self.listener.held = True
         self.speaker.stop()
-        await self._open_mic()
+        await self._wake()
 
     async def _key_up(self, held_s: float) -> None:
         if held_s >= HOLD_S:
             await asyncio.sleep(0.12)  # the last syllable is still on its way
             self.listener.held = False
             self.listener.finish()
-            if not self._mic_was_on and self.settings.listen != "always":
+            if not self._mic_was_on and self.settings.listen == "short":
                 await self.close_mic()
             return
         self.listener.held = False
         if self._mic_was_on:
-            self.listener.finish()
-            await self.close_mic()
+            await self.toggle_mic()
 
     def _audio_in(self, pcm: bytes) -> None:
         """From the audio thread."""
@@ -963,28 +1088,70 @@ class Engine(PilotUI):
     def _audio(self, pcm: bytes) -> None:
         if not self.mic.is_open:
             return
+        self._audio_at = time.monotonic()
         self.listener.feed(pcm)
-        if self.listener.quiet_ms >= IDLE_MS and self.settings.listen != "always" and not (self.pilot.busy or self._cards or self.listener.held or self.listener.in_speech):
+        if self.settings.listen == "wake" and self._dozed != self.dozing and not self.listener.in_speech:
+            self._dozed = not self._dozed
+            self.emit("mic", self._mic_state())
+        if self.listener.quiet_ms >= IDLE_MS and self.settings.listen == "short" and not (self.pilot.busy or self._cards or self.listener.held or self.listener.in_speech):
             self.listener.quiet_ms = 0
             self._later(self.close_mic())
 
     def _speech_began(self) -> None:
+        self._began, self._for_us = time.monotonic(), not self.dozing
+        self.listener.calm = not self._for_us
+        if self._for_us:
+            self._attend()
+
+    def _attend(self) -> None:
         self.speaker.stop()
         self.pilot.hold(True)
         self.emit("mic", "hearing")
 
+    def _meant(self, text: str) -> str | None:
+        """Without the name in front, where a name is expected. None: this was not said to SuiSheng."""
+        if self.settings.listen != "wake" or _UPDATE.match(tidy(text)):
+            return text
+        rest = called(text)
+        if rest is None and (self._for_us or (self.pilot.busy and classify(text)[0] in ("stop", "pause"))):
+            return text
+        return rest
+
+    def _partly(self, text: str) -> None:
+        """The words so far."""
+        if (mine := self._meant(text)) is None:
+            return
+        if not self._for_us:
+            self._for_us, self.listener.calm = True, False
+            self._attend()
+        self.emit("heard", mine or "随声", False)
+
     def _only_noise(self) -> None:
-        self.pilot.hold(False)
-        self.emit("heard", "", True)
-        self.emit("mic", "on" if self.mic.is_open else "off")
+        if self._for_us:
+            self.pilot.hold(False)
+            self.emit("heard", "", True)
+            self.emit("mic", self._mic_state())
 
     def _sentence(self, text: str) -> None:
-        self.emit("heard", text, True)
-        self.emit("mic", "on" if self.mic.is_open else "off")
-        self._later(self.submit(text, "voice"))
+        if (mine := self._meant(text)) is None:
+            return
+        self._pause, self._ended = self._began - self._ended, time.monotonic()
+        if not mine:  # only the name: the wish comes next
+            self.pilot.hold(False)
+            self.emit("heard", "", True)
+            self._later(self._wake())
+            self._later(asyncio.to_thread(self.parts.chime))
+            return
+        self._awake_until = max(self._awake_until, time.monotonic() + IDLE_MS / 1000)
+        self.emit("heard", mine, True)
+        self.emit("mic", self._mic_state())
+        self._later(self.submit(mine, "voice"))
 
     def _is_complete(self, text: str) -> bool:
         """Can this be carried out right away, without waiting for more words?"""
+        text = self._meant(text) or ""
+        if not text:
+            return False
         if self.pilot.dictating:
             return is_stop(text)
         if self.recorder is not None:

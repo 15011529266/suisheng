@@ -31,7 +31,7 @@ from ..workflows.script import Library
 from . import shell
 from .dictation import is_start, is_stop, sentence
 from .files import Change, FileError, FileTool, openable
-from .intents import FOLDERS, Intent, parse
+from .intents import FOLDERS, Chain, Intent, chain, parse
 from .office import HELP as OFFICE_HELP
 from .office import NAMES as OFFICE_NAMES
 from .office import Office
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 _ASIDE: ContextVar[bool] = ContextVar("aside", default=False)
 ANYTIME = frozenset({"volume", "brightness", "mute", "media", "lock"})  # do not concern a running task
+_BY_HAND = frozenset({"keys", "browser", "scroll", "click", "type"})  # reported by the pilot, step by step
 _CHANGES = ("move", "copy", "rename", "mkdir", "trash")
 _CLIP_WORDS = re.compile(r"剪贴板|剪切板|复制|拷贝|粘贴|clipboard|copied|paste", re.I)
 _WINDOW_OPS = {"min": "最小化", "max": "最大化", "restore": "还原", "left": "放到左边", "right": "放到右边", "desktop": "显示桌面", "close": "关闭", "switch": "切换窗口"}
@@ -142,6 +143,8 @@ class Skills:
         self.outside.wake()
         if (hit := await self._bg(self.flows.match, goal)) is not None:
             return await self.flows.start(hit[0], hit[1], pilot, asked=hit[2])
+        if (several := chain(goal, voice=source == "voice")) is not None:
+            return await self._chain(several, pilot)
         intent = parse(goal, voice=source == "voice")
         if intent is None:
             return None
@@ -149,6 +152,61 @@ class Skills:
             return await getattr(self, f"_on_{intent.kind}")(intent, pilot)
         except (OSError, ImportError) as exc:
             return Outcome("failed", str(exc) or "没有做成")
+
+    async def _chain(self, c: Chain, pilot: Pilot) -> Outcome | None:
+        """One after the other, as far as it goes without a model. The model then gets the rest and is told what has been done."""
+        from ..agent.pilot import Card
+
+        if pilot.settings.mode == "guide":
+            return None
+        whole, asked = self._goal, pilot.settings.mode == "plan" and not pilot.scripted
+        if asked:
+            if await pilot.choose(Card("plan", "要执行吗？", lines=tuple(clause for clause, _ in c.steps), options=(("all", "执行"), ("no", "取消")))) != "all":
+                return self._done("没有执行", "stopped")
+            pilot.scripted = True
+        pilot.halfway = True
+        try:
+            for n, (clause, intent) in enumerate(c.steps, 1):
+                self._goal, before = clause, self._front()
+                try:
+                    res = await getattr(self, f"_on_{intent.kind}")(intent, pilot)
+                except (OSError, ImportError) as exc:
+                    res = self._done(str(exc) or "没有做成", "failed")
+                if res is None or (res.state == "failed" and pilot.has_model() and intent.kind not in ("chat", "click")):  # those may have happened after all: never twice
+                    pilot.trouble = f"“{clause}”没有直接做成" + (f"：{res.note}" if res is not None and res.note else "")
+                    return None
+                if res.state != "done":
+                    return self._done(f"做到“{clause}”停下了：{res.note}" if n > 1 else res.note, res.state)
+                pilot.started += (res.note or clause,)
+                if intent.kind not in _BY_HAND:
+                    pilot.ui.step(res.note or clause, "ok")
+                if n < len(c.steps) or c.more:
+                    await self._arrived(intent, before, pilot)
+            pilot.halfway = False
+            return None if c.more else self._done(res.note if len(c.steps) == 1 else f"{len(c.steps)} 件事都做好了")
+        finally:
+            self._goal = whole
+            if asked:
+                pilot.scripted = False
+
+    def _front(self) -> tuple[int, str]:
+        w = self.desk.api.info(self.desk.front())
+        return w.hwnd, w.title
+
+    async def _arrived(self, i: Intent, before: tuple[int, str], pilot: Pilot) -> None:
+        """What was started needs a moment until the next step can go there. `open` has waited for its window already."""
+        if i.kind in ("url", "search", "folder", "settings"):
+            for _ in range(60):
+                if await pilot.hands(self._front) != before:
+                    await asyncio.sleep(0.3)
+                    return
+                await asyncio.sleep(0.05)
+
+    async def _on_clock(self, i: Intent, pilot: Pilot) -> Outcome:
+        t = time.localtime()
+        text = f"现在 {t.tm_hour}:{t.tm_min:02d}" if i.arg == "time" else f"今天是 {t.tm_year} 年 {t.tm_mon} 月 {t.tm_mday} 日，星期{'一二三四五六日'[t.tm_wday]}"
+        pilot.ui.say(text)
+        return self._done(text)
 
     async def aside(self, text: str, pilot: Pilot) -> bool:
         """While a task is running: volume, media keys and the like do not concern it."""

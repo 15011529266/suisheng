@@ -525,6 +525,125 @@ def test_always_listening_stays_on(program):
     assert p.mic.is_open
 
 
+def _quiet(p, ms):
+    for _ in range(ms // FRAME_MS):
+        p.engine._audio_in(b"\0" * FRAME)
+
+
+def test_only_the_name_wakes_it(program):
+    p = program('done "好"', settings=Settings(listen="wake"))
+    p.do(p.engine._open_mic)
+    p.wait("mic", "standby")
+    p.say("晚上吃什么")
+    p.say("好的，你去打开门")
+    _quiet(p, 640)
+    p.do(lambda: None)
+    assert not p.engine.history and p.mic.is_open and not any(e[0] == "heard" for e in p.events.queue)
+    p.say("随声，把音量调到三十")
+    assert p.wait("heard", "把音量调到三十", True) and p.ended("把音量调到三十")[0] == "done" and p.system.volume == 30
+    p.say("音量调到四十")  # for a moment no name is needed
+    assert p.ended("音量调到四十")[0] == "done"
+    p.engine._awake_until = time.monotonic()
+    _quiet(p, 64)
+    p.wait("mic", "standby")
+    p.say("音量调到五十")
+    p.do(lambda: None)
+    assert p.system.volume == 40
+
+
+def test_the_name_alone_is_answered_with_a_sound(program, monkeypatch):
+    rang = []
+    p = program(settings=Settings(listen="wake"))
+    p.engine.parts.chime = lambda: rang.append(1)
+    p.do(p.engine._open_mic)
+    p.say("随身。")
+    p.wait("mic", "on")
+    until(lambda: rang)
+    p.say("静音")
+    assert p.ended("静音")[0] == "done" and p.system.muted and len(p.engine.history) == 1
+
+
+def test_talk_in_the_room_does_not_hold_up_a_task(program):
+    p = program('fill {标题} "日报"\ndone "好"', "click {预览}", "click {预览}", delay=0.04, settings=Settings(listen="wake"))
+    p.do(p.engine._open_mic)
+    p.do(p.engine.submit, "把标题写成日报")
+    p.wait("state", "thinking")
+    p.say("你看这个电视剧")
+    assert p.ended("把标题写成日报")[0] == "done" and len(p.model.requests) == 1
+    p.do(p.engine.submit, "一直点预览直到出现结果")
+    p.engine._awake_until = 0.0
+    p.wait("state", "thinking")
+    p.say("停")  # this always works
+    assert p.ended("一直点预览直到出现结果")[0] == "stopped"
+
+
+def test_the_key_wakes_it_and_a_dead_microphone_is_opened_again(program, monkeypatch):
+    p = program(settings=Settings(listen="wake"))
+    until(lambda: p.mic.is_open)  # by itself, soon after the start
+    p.do(p.engine._key_down)
+    p.do(p.engine._key_up, 0.1)
+    p.wait("mic", "on")
+    assert not p.engine.dozing
+    p.do(p.engine.toggle_mic)
+    assert p.engine.dozing and p.mic.is_open
+    n = p.mic.opened
+    monkeypatch.setattr(engine_module, "DEAD_S", 0.1)
+    until(lambda: p.mic.opened > n)
+    p.do(p.engine._to_the_program, "关闭麦克风")
+    time.sleep(2.1)
+    assert not p.mic.is_open
+    p.do(p.engine.apply, Settings(listen="short", vendor="qwen", vendors={"qwen": VendorChoice(key="sk-1", model="a")}))
+    assert not p.mic.is_open and not p.engine.dozing
+
+
+def test_a_breath_in_the_middle_of_a_sentence_does_not_split_it(program):
+    p = program('fill {标题} "不该写"', 'fill {标题} "日报"\ndone "写好了"', delay=0.05)
+    p.do(p.engine.toggle_mic)
+    p.say("帮我看看这个表单")
+    p.wait("state", "thinking")
+    p.say("把标题写成日报")
+    assert p.wait("retitle", "帮我看看这个表单，把标题写成日报") and p.ended("帮我看看这个表单，把标题写成日报") == ("done", "写好了")
+    assert p.kit.control("标题").text == "日报" and "用户的目标：帮我看看这个表单，把标题写成日报" in p.model.requests[-1].goal
+    assert [e.title for e in p.engine.history] == ["帮我看看这个表单，把标题写成日报"]
+
+
+def test_later_words_are_a_remark_and_no_part_of_the_sentence(program):
+    p = program('fill {标题} "日报"', 'done "好"', 'done "好"', delay=0.05)
+    p.do(p.engine.toggle_mic)
+    p.say("把标题写成日报然后检查一下")
+    p.wait("state", "thinking")
+    p.engine._ended -= 5
+    p.say("右边那个不用管")
+    assert p.ended("把标题写成日报然后检查一下")[0] == "done"
+    assert any("右边那个不用管" in r.now for r in p.model.requests) and not any("右边" in r.goal for r in p.model.requests)
+
+
+def test_a_corrected_sentence_replaces_the_wrong_one_and_is_learned(program):
+    p = program('click {预览}', 'done "找到了"', 'done "好"', delay=0.2)
+    p.do(p.engine.toggle_mic)
+    p.say("找一下张山的合同")
+    p.wait("state", "thinking")
+    p.do(p.engine.correct, "找一下张山的合同", "找一下张珊的合同")
+    assert p.wait("learned", "张珊") and p.ended("找一下张山的合同")[0] == "stopped" and p.ended("找一下张珊的合同")[0] == "done"
+    p.say("给张山打个分")
+    assert p.wait("heard", "给张珊打个分", True)
+    until(lambda: p.store.load().words == ["张珊"])
+
+
+def test_once_more(program):
+    p = program('done "一"', 'done "二"')
+    p.do(p.engine.submit, "再来一次")  # nothing yet: a sentence like any other
+    p.ended("再来一次")
+    p.do(p.engine.submit, "看看标题")
+    p.ended("看看标题")
+    p.system.volume = 10
+    p.do(p.engine.submit, "音量调到三十")
+    p.ended("音量调到三十")
+    p.system.volume = 10
+    p.do(p.engine.submit, "再做一次吧")
+    assert p.ended("音量调到三十")[0] == "done" and p.system.volume == 30
+
+
 def test_tap_switches_and_hold_talks(program):
     p = program('done "好"', 'done "好"')
     p.do(p.engine._key_down)

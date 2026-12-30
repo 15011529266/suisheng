@@ -124,7 +124,7 @@ class SteeringQueue:
     def defer(self) -> bool:
         """What was said while a shortcut ran is the next task, not a correction. Was there anything?"""
         with self._lock:
-            waiting = [i for i in self._now if i.kind in ("correct", "replace")]
+            waiting = [i for i in self._now if i.kind in ("correct", "replace", "more")]
             self._now = deque(i for i in self._now if i not in waiting)
             self._later.extendleft(reversed(waiting))
         return bool(waiting)
@@ -136,7 +136,7 @@ class SteeringQueue:
     def wish(self) -> bool:
         """Does the user want something else? "Go on" and "stop" have done their work already."""
         with self._lock:
-            return any(i.kind in ("correct", "replace") for i in self._now)
+            return any(i.kind in ("correct", "replace", "more") for i in self._now)
 
     def next_task(self) -> Instruction | None:
         with self._lock:

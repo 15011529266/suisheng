@@ -47,6 +47,11 @@ def asks_where(goal: str) -> bool:
     return bool(_WHERE.search(goal)) and not _DO_IT.search(goal) and not _TELLS.match(goal.strip())
 
 
+def join(first: str, more: str) -> str:
+    """Two parts of one sentence with a pause in between."""
+    return f"{first.rstrip(' 。.，,')}，{more.lstrip(' ，,')}"
+
+
 class Interrupted(Exception):
     """The current turn is over: a new instruction, a pause or a takeover."""
 
@@ -77,6 +82,7 @@ class PilotUI:
     def say(self, text: str) -> None: ...
     def ask(self, question: str) -> None: ...
     def task(self, title: str, state: str, note: str = "") -> None: ...
+    def retitle(self, title: str) -> None: ...
     def annotate(self, shape: str, rect: Rect | None, text: str = "", number: int = 0) -> None: ...
     def numbers(self, items: list[tuple[int, Rect]]) -> None: ...  # an empty list hides them
     def heard(self, ins: Instruction) -> None: ...
@@ -154,6 +160,9 @@ class Pilot:
         self.has_model: Callable[[], bool] = lambda: True
         self._quiet = False
         self._goal = ""
+        self.started: tuple[str, ...] = ()  # what shortcuts have done of this task, before a model took over
+        self.halfway = False  # a shortcut with several steps is not at its end yet
+        self.trouble = ""  # why it did not get further
         self._asking = False  # the user was asked something, so even "好" is an answer
         self._alone = False  # a shortcut is running, without a model that could make sense of a remark
         desk.monitor.on_takeover = self._taken_from_thread
@@ -166,6 +175,11 @@ class Pilot:
     @property
     def paused(self) -> bool:
         return not self._go.is_set()
+
+    @property
+    def asking(self) -> bool:
+        """The task waits for an answer in words."""
+        return self._asking
 
     @property
     def dictating(self) -> bool:
@@ -211,6 +225,16 @@ class Pilot:
     def in_passing(self, text: str) -> bool:
         """Heard while working, but nothing that should change the work."""
         return not self._asking and classify(text)[0] == "correct" and (says_nothing(text) or (self._alone and says_again(text, self._goal)))
+
+    @property
+    def untouched(self) -> bool:
+        """The model is still looking and thinking, nothing has been done: more words can still belong to the same sentence."""
+        return self.busy and not (self._alone or self.trail or self._steps or self._asking or self.paused or self._stopping)
+
+    def go_on_saying(self, text: str) -> None:
+        """The user only took a breath. The goal gets longer and is looked at anew."""
+        self.queue.push(Instruction(text, "more", "voice"))
+        self.hold(False)
 
     def stop(self, reason: str = "") -> None:
         if self.busy:
@@ -348,6 +372,7 @@ class Pilot:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
         self.trail, self.scripted, self.routine, self._quiet = [], False, "", False
         self._goal, self._asking, self._alone = goal, False, True
+        self.started, self.halfway, self.trouble = (), False, ""
         self._looked: dict[str, str] = {}  # windows of this task that are not for everybody, and their kind
         self.gate.new_task()
         self._share_out(None)
@@ -374,6 +399,7 @@ class Pilot:
         finally:
             await self.do(self.desk.end_task)
             self.desk.monitor.stop()
+        goal = self._goal  # more may have been said since the beginning
         self.past = [*self.past, f"{goal[:80]}（{ {'done': '完成', 'failed': '没做成', 'stopped': '中途停下'}[out.state] }{'：' + out.note[:80] if out.note and not self._hidden else ''}）"][-3:]
         self.ui.metrics({"tokens": dict(self.tokens)})
         self.ui.task(goal, out.state, out.note)
@@ -390,6 +416,9 @@ class Pilot:
         try:
             return await self.skills.handle(goal, self, source)
         except Interrupted:
+            if self.halfway and self.has_model():  # the sentence may be about what is being done, and there is more to do
+                await self._clear_to_go()
+                return None
             if self.queue.defer():  # the next sentence came while this one was being carried out
                 self._interrupt.clear()
                 return Outcome("done", "")
@@ -487,7 +516,8 @@ class Pilot:
         self._share_out(team if team is not None and team.helper is not None else None)
         self._local = self._team is not None and simple(goal)
         self._plan, self._guide_once = plan, plan is None and asks_where(goal)
-        talk = self._talk = Dialogue(goal, "", tuple(self.past), spoken=spoken)
+        talk = self._talk = Dialogue(goal, "", tuple(self.past), spoken=spoken, begun=self.started)
+        self._remark = self._remark or self.trouble
         tools, rules = self.skills.prompt() if self.skills else "", {}
         last: Observation | None = None
         zoom: Rect | None = None
@@ -671,7 +701,11 @@ class Pilot:
         answer, self._asking = self._asking, False
         for ins in self.queue.drain():
             self._ahead, self._local = [], False  # what was planned may no longer be what the user wants
-            if ins.kind == "replace":
+            if ins.kind == "more":
+                self._goal = talk.goal = join(talk.goal, ins.text)
+                self._local, self._guide_once = self._team is not None and simple(self._goal), asks_where(self._goal)
+                self.ui.retitle(self._goal)
+            elif ins.kind == "replace":
                 talk.retarget(ins.text)
                 self._plan = None
                 self._guide_once = asks_where(ins.text)

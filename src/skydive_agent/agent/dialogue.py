@@ -117,6 +117,7 @@ class Dialogue:
     corrections: list[str] = field(default_factory=list)  # valid for the rest of the task
     fresh: list[str] = field(default_factory=list)  # not yet seen by the model
     spoken: bool = False  # the goal came through the microphone
+    begun: tuple[str, ...] = ()  # what this computer has done of it already
     heard: list[str] = field(default_factory=list)  # said in between, perhaps heard wrong: never more important than the goal
     heard_now: list[str] = field(default_factory=list)
     again: bool = False  # the user has said the goal once more
@@ -132,6 +133,8 @@ class Dialogue:
         if self.past:
             lines.append("之前的任务（只用来理解“它”“刚才那个”）：\n" + "\n".join(f"- {p}" for p in self.past))
         lines.append(f"用户的目标：{self.goal}{SPOKEN if self.spoken else ''}")
+        if self.begun:
+            lines.append(f"其中这些本机已经做完了，不要重复：{'；'.join(self.begun)}。从下一步接着做。")
         return "\n".join(lines)
 
     def correct(self, text: str) -> None:

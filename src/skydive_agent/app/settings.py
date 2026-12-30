@@ -27,7 +27,7 @@ FILE = "suisheng.json"
 MODES = {"drive": "接管", "plan": "先看计划", "guide": "画圈引导"}
 LEVELS = {"smart": "智能", "every": "每步都问", "never": "不问"}
 HOTKEYS = {"ctrl+space": "Ctrl + 空格", "alt+space": "Alt + 空格", "ctrl+alt+space": "Ctrl + Alt + 空格", "ctrl+shift+space": "Ctrl + Shift + 空格", "f9": "F9"}
-LISTEN = {"short": "说完自动关", "always": "一直听"}
+LISTEN = {"short": "说完自动关", "wake": "叫“随声”才应", "always": "一直听"}
 WEB = {"own": "专用窗口", "daily": "日常的 Chrome", "off": "不用"}
 USES = {"both": "两边配合", "cloud": "只用云端", "local": "只用本地"}
 
@@ -161,6 +161,7 @@ class Settings:
     # looks
     theme: str = "auto"
     show_marks_in_recordings: bool = False
+    shrink: bool = True  # the bar is only a small circle while nothing goes on
     bar_pos: list[int] = field(default_factory=list)
 
     def choice(self, vendor: str = "") -> VendorChoice:

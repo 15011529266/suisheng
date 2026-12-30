@@ -84,6 +84,32 @@ def _engine() -> Any:
     return Player()
 
 
+def chime() -> None:
+    """Two short soft notes: "I am listening". Takes as long as they do, so it runs on a thread of its own."""
+    if sys.platform != "win32":
+        return
+    import io
+    import wave
+    import winsound
+
+    import numpy as np
+
+    rate, out = 22050, []
+    for hz, s in ((880.0, 0.07), (1318.5, 0.11)):
+        t = np.arange(int(rate * s)) / rate
+        out.append(np.sin(2 * np.pi * hz * t) * np.minimum(1, t / 0.008) * np.exp(-t * 16) * 0.22)
+    data = io.BytesIO()
+    with wave.open(data, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes((np.concatenate(out) * 32767).astype(np.int16).tobytes())
+    try:
+        winsound.PlaySound(data.getvalue(), winsound.SND_MEMORY)
+    except RuntimeError:
+        pass  # no sound device
+
+
 class Speaker:
     ECHO_S = 0.5  # the room and the sound card are a little late
 

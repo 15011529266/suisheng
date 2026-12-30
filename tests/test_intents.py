@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from skydive_agent.skills.dictation import command, sentence, spoken
-from skydive_agent.skills.intents import SETTINGS, Intent, parse, spoken_keys
+from skydive_agent.skills.intents import SETTINGS, Intent, chain, parse, spoken_keys
 from skydive_agent.skills.sites import find_site, safe_url, search_url, spoken_domain
 from skydive_agent.skills.sound import alike, number
 
@@ -58,9 +58,46 @@ def test_not_a_shortcut(text):
 
 def test_long_sentences_that_start_like_a_shortcut():
     """These are parsed as names; no program or button has such a name, so the model gets them."""
-    for text in ("打开微信给张三发消息说明天开会", "打开浏览器搜一下天气", "点一份黄焖鸡外卖"):
+    for text in ("打开微信里张三昨天发的文件", "点一份黄焖鸡外卖"):
         hit = parse(text)
         assert hit is None or (hit.kind in ("open", "click") and len(hit.arg) > 4)
+
+
+def _chain(text, voice=False):
+    c = chain(text, voice=voice)
+    return None if c is None else ([(i.kind, i.arg if i.kind != "search" else f"{i.arg}|{i.more}") for _, i in c.steps], c.more)
+
+
+@pytest.mark.parametrize("text, steps, more", [
+    ("打开记事本，输入你好，然后保存", [("open", "记事本"), ("type", "你好"), ("keys", "ctrl+s")], False),
+    ("打开记事本再输入今天下午三点开会", [("open", "记事本"), ("type", "今天下午三点开会")], False),
+    ("帮我打开微信，然后把音量调到三十。", [("open", "微信"), ("volume", "set")], False),
+    ("输入你好，然后按回车", [("type", "你好"), ("keys", "enter")], False),
+    ("打开微信，给张三发消息说我晚点到，你们先吃", [("open", "微信"), ("chat", "张三")], False),
+    ("全选，复制，切换到微信，粘贴", [("keys", "ctrl+a"), ("keys", "ctrl+c"), ("open", "微信"), ("keys", "ctrl+v")], False),
+    ("打开淘宝，搜一下键盘", [("search", "淘宝|键盘")], False),
+    ("打开浏览器，查一下明天天气", [("search", "|明天天气")], False),
+    ("打开B站，搜一下周杰伦，然后播放第一个", [("search", "B站|周杰伦")], True),
+    ("打开微信，看看张三说了什么", [("open", "微信")], True),
+    ("打开记事本，输入我们先去吃饭，然后去看电影", [("open", "记事本")], True),  # where the text ends is for a model to tell
+])
+def test_several_things_in_one_sentence(text, steps, more):
+    assert _chain(text, voice=True) == (steps, more)
+
+
+@pytest.mark.parametrize("text", [
+    "打开微信", "打开再见", "输入我们先去吃饭，然后去看电影", "输入abc，输入123", "百度搜索红烧肉，怎么做", "给张三发消息说我到了，然后打开门", "打开Excel，不要用WPS", "打开浏览器，不对，打开记事本",
+    "如果下雨，打开天气", "把标题改成日报，然后保存", "打开微信，算了", "下载文件夹里的图片，按日期分类", "",
+])
+def test_one_thing_or_not_certain_enough(text):
+    assert chain(text, voice=True) is None
+
+
+def test_the_browser_and_the_clock():
+    assert parse("打开浏览器搜一下天气") == Intent("search", "", more="天气") and parse("用浏览器查查明天的航班").kind == "search"
+    assert parse("现在几点了？") == parse("几点了") == Intent("clock", "time") and parse("今天几号") == parse("今天是星期几") == Intent("clock", "date")
+    assert parse("几点开会") is None and parse("今天几点下班") is None
+    assert parse("打开微信给张三发消息说明天开会") == Intent("chat", "张三", more="明天开会")
 
 
 def test_sending_a_message():

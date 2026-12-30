@@ -192,7 +192,201 @@ def test_the_bar_remembers_its_place(ui):
     assert (gone._x, gone._foot) == (x, foot)
 
 
+def _key(u, key):
+    u.app.bar._leaf({"up": 1, "down": -1}[key])
+    u.root.update()
+    return u.app.bar.box.get()
+
+
+def test_the_arrow_keys_bring_back_what_was_said(ui):
+    u = ui()
+    u.type("音量调到 30%")
+    u.until(lambda: u.prog.system.volume == 30)
+    u.type("静音")
+    u.until(lambda: u.prog.system.muted)
+    assert [_key(u, k) for k in ("up", "up", "up", "down", "down", "down")] == ["静音", "音量调到 30%", "音量调到 30%", "静音", "", ""]
+    _key(u, "up"), _key(u, "up")
+    u.prog.system.volume = 5
+    u.app.bar._submit()  # unchanged: once more
+    u.until(lambda: u.prog.system.volume == 30)
+    assert u.app.bar.box.get() == "" and u.app.bar._back == 0
+
+
+def test_a_misheard_sentence_is_put_right_in_the_box(ui, monkeypatch):
+    u, got = ui(), []
+    monkeypatch.setattr(u.app, "does", lambda what, *a: got.append((what, *a)) if what in ("say", "correct") else None)
+    u.app.bar.does = u.app.does
+    bar = u.app.bar
+    u.app.on_heard("找一下张山的合同", True)
+    u.app.on_state("thinking")
+    assert bar.line["text"] == "找一下张山的合同" and "↑" in bar.hint["text"]  # still readable, although the work has begun
+    e = type("E", (), {"x_root": 10, "y_root": 10, "widget": bar.line})
+    bar._grab(e)
+    bar._drop(e)  # a click on the line
+    assert bar.box.get() == "找一下张山的合同"
+    bar.box.delete(4, 5)
+    bar.box.insert(4, "珊")
+    bar._submit()
+    _key(u, "up"), _key(u, "up")
+    assert bar.box.get() == "找一下张山的合同"
+    bar.box.delete(0, "end")
+    bar.box.insert(0, "今天天气怎么样")  # something else altogether
+    bar._submit()
+    assert got == [("correct", "找一下张山的合同", "找一下张珊的合同"), ("say", "今天天气怎么样")]
+
+
+def test_what_it_learned_can_be_taken_back(ui):
+    u = ui('done "好"', settings=Settings(words=["李四光"]))
+    e = u.prog.engine
+    e.call(e.correct, "给张山打个分", "给张珊打个分")
+    card = u.until(lambda: u.app.cards._all.get("learned")).win
+    assert "记住了“张珊”" in u.texts(card) and e.listener.words == ["李四光", "张珊"]
+    u.until(lambda: "reply" in u.app.cards._all)  # the answer does not push it away
+    u.click("不用记", card)
+    u.until(lambda: e.listener.words == ["李四光"])
+
+
+def test_the_line_says_what_was_done_and_how_long_it_has_been_waiting(ui):
+    bar = (u := ui()).app.bar
+    u.app.on_state("looking")
+    assert bar.line["text"] == "正在看屏幕"
+    u.app.on_state("acting", "点“保存”")
+    u.app.on_step("点“保存”", "ok")
+    u.app.on_state("looking")
+    u.app.on_state("thinking")
+    assert bar.line["text"] == "✓ 点“保存”"
+    bar._since -= 5
+    bar.tick()
+    assert bar.line["text"] == "做完 1 步，正在想下一步 · 5 秒"
+    u.app.on_state("idle")
+    u.app.on_state("thinking")
+    assert bar.line["text"] == "正在想下一步"
+
+
+def test_the_bar_becomes_small_while_nothing_goes_on(ui, monkeypatch):
+    u = ui()
+    bar, over = u.app.bar, [False]
+    monkeypatch.setattr(bar, "_over", lambda win: over[0])
+    later = lambda: (setattr(bar, "_busy_at", bar._busy_at - 60), setattr(bar, "_over_at", bar._over_at - 60), u.spin(0.3))  # noqa: E731
+    later()
+    assert not bar.small, "a new user should see all of it"
+    u.type("静音")
+    u.until(lambda: bar._flash and not u.app.busy)
+    u.until(lambda: bar._line[0] == "")
+    x, y = bar.rect()[:2]
+    later()
+    assert bar.small and bar.rect() == (x, y, x + 54, y + 52) and bar.win.winfo_width() == 54
+    over[0] = True
+    u.spin(0.3)
+    assert not bar.small and bar.win.winfo_width() == 540 and bar.rect()[0] == x  # the microphone has not moved
+    over[0] = False
+    later()
+    assert bar.small
+    u.app.cards.notice("提示")
+    assert not bar.small and u.app.cards._all["notice"].win.winfo_x() > x + 54
+    u.app.cards.close()
+    later()
+    u.app.does("mic")
+    u.until(lambda: bar.mic == "on")
+    assert not bar.small and bar.line["text"] == "正在听"
+    u.app.does("mic")
+    u.until(lambda: bar.mic == "off")
+    bar.box.insert(0, "写到一半")
+    later()
+    assert not bar.small
+    bar.box.delete(0, "end")
+    u.prog.engine.settings.shrink = False
+    later()
+    assert not bar.small
+
+
+def test_the_bar_makes_way_for_a_film(ui, monkeypatch):
+    u, film = ui(), [True]
+    bar = u.app.bar
+    monkeypatch.setattr(lk, "screen_taken", lambda place: film[0])
+    u.until(lambda: not bar.win.winfo_viewable())
+    assert bar.full and not bar.hidden
+    u.app.does("mic")  # the key still works
+    u.until(lambda: bar.win.winfo_viewable() and bar.mic == "on")
+    u.spin(1.0)
+    assert bar.win.winfo_viewable()
+    u.app.does("mic")
+    u.until(lambda: not bar.win.winfo_viewable())
+    film[0] = False
+    u.until(lambda: bar.win.winfo_viewable())
+
+
+def test_waiting_for_its_name_looks_calm(ui):
+    u = ui(settings=Settings(listen="wake"))
+    bar = u.app.bar
+    u.until(lambda: bar.mic == "standby")
+    assert not bar.moving and bar._line[0] == "" and u.prog.mic.is_open
+    u.prog.say("随声，静音")
+    u.until(lambda: u.prog.system.muted)
+    u.until(lambda: bar.said and bar.said[-1] == ("静音", True))
+
+
+def test_starting_with_windows_is_quiet(root, tmp_path, monkeypatch):
+    prog = Program(tmp_path, monkeypatch)
+    app = suisheng.App(root, engine=prog.engine, scale=1.0, quiet=True)
+    app.events, app.new_user = prog.events, True
+    assert not app.bar.win.winfo_viewable()
+    app.pump()
+    end = time.monotonic() + 6
+    while not app.ready and time.monotonic() < end:
+        root.update()
+    assert app.ready and app.bar.small and not app.pages
+    app._closing = True
+    for w in root.winfo_children():
+        w.destroy()
+    prog.engine.close()
+
+
 # ------------------------------------------------------------------ cards
+def test_a_failed_task_can_be_tried_again_or_changed(ui):
+    u = ui('fail "没有找到"', 'fail "没有找到"', 'done "好"', 'done "好"')
+    u.type("找一下上个月的合同")
+    card = u.until(lambda: u.app.cards._all.get("notice"), timeout=10).win
+    shown = u.texts(card)
+    assert "再试一次" in shown and "改一改" in shown and "打开设置" not in shown
+    u.click("改一改", card)
+    assert u.app.bar.box.get() == "找一下上个月的合同" and "notice" not in u.app.cards._all
+    u.app.bar._leave()
+    n = len(u.prog.model.requests)
+    u.app.on_task("找一下上个月的合同", "failed", "API key 不对或已经失效，请到设置里检查（错误 401）")
+    card = u.app.cards._all["notice"].win
+    assert "打开设置" in u.texts(card)
+    u.click("再试一次", card)
+    u.until(lambda: len(u.prog.model.requests) > n and not u.app.busy)
+    assert [e.title for e in u.prog.engine.history] == ["找一下上个月的合同"] * 2
+
+
+def test_the_page_of_examples_fills_the_box(ui):
+    u = ui()
+    u.type("你能做什么")
+    page = u.until(lambda: u.app.pages.get("help"))
+    u.root.update()
+    u.click("打开记事本，输入你好，然后全选", page.win)
+    assert u.app.bar.box.get() == "打开记事本，输入你好，然后全选" and not u.prog.model.requests
+    page.close()
+    assert "help" not in u.app.pages
+
+
+def test_every_example_works_as_it_says():
+    import sayings
+
+    from skydive_agent.app import engine as e
+    from skydive_agent.skills.dictation import is_start
+    from skydive_agent.skills.intents import chain, parse
+
+    own = (e._AGAIN, e._UPDATE, e._MODE, *(p for p, _ in e._OPEN))
+    known = lambda t: chain(t) is not None and not chain(t).more or parse(t) is not None or is_start(t) or any(p.match(t) for p in own)  # noqa: E731
+    for title, _more, model, examples in sayings.SAYINGS:
+        for text in examples:
+            assert model or known(text), (title, text)
+    assert all(len(t) <= 15 for t in sayings.TIPS)
+
+
 def test_a_card_is_answered_with_its_button_but_not_by_accident(ui, monkeypatch):
     monkeypatch.setattr(cards_module, "CALM_S", 1.5)
     draw = cards_module.Cards._box
@@ -412,6 +606,20 @@ def test_the_first_start_asks_for_a_model(ui):
     u.until(lambda: u.prog.made)
     e = u.prog.engine
     assert e.settings.vendor == "deepseek" and e.settings.vendors["deepseek"].key == "sk-new-key-1" and e._models
+
+
+def test_a_new_user_sees_what_can_be_said_after_choosing_a_model(ui):
+    u = ui(model=False)
+    u.app.new_user = True
+    u.app.open("settings")
+    u.app.pages["settings"].close()
+    u.spin(0.1)
+    assert not u.app.pages  # no model yet: not the moment
+    u.app.open("settings")
+    u.prog.engine.settings.vendor = "qwen"
+    u.app.pages["settings"].close()
+    u.until(lambda: "help" in u.app.pages)
+    assert not u.app.new_user
 
 
 def test_every_page_opens_and_switches_take_effect_at_once(ui):

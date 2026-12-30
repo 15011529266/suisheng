@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import os
 import queue
+import re
 import sys
 import time
 import tkinter as tk
@@ -29,6 +30,8 @@ from skydive_agent.app.version import VERSION  # noqa: E402
 
 BUSY = ("working", "looking", "thinking", "acting", "waiting", "asking", "your_turn", "paused", "taken", "dictating")
 ASIDE_S = 1.2
+FULL_S = 0.7  # another program has filled the screen for this long: the bar makes way
+_SET_UP = re.compile(r"API key|设置|余额|额度|登录|控制台|没有开通|换一个.{0,8}模型|请换一")
 TROUBLE = 70
 
 
@@ -76,8 +79,10 @@ class OneCopy:
 
 
 class App:
-    def __init__(self, root: tk.Tk, *, engine: Any = None, once: OneCopy | None = None, scale: float = 0.0) -> None:
-        self.root, self.once, self._scale = root, once, scale
+    def __init__(self, root: tk.Tk, *, engine: Any = None, once: OneCopy | None = None, scale: float = 0.0, quiet: bool = False) -> None:
+        self.root, self.once, self._scale, self._quiet = root, once, scale, quiet
+        self._said: list[tuple[str, bool]] = []  # for the arrow key in the box
+        self._full = 0.0  # since then another program has had the whole screen
         self.events: queue.SimpleQueue[tuple[Any, ...]] = queue.SimpleQueue()
         self.new_user = False
         if engine is None:
@@ -96,14 +101,21 @@ class App:
         root.report_callback_exception = self._trouble  # type: ignore[assignment]
         self._build(engine.settings)
         self.bar.set_state("waiting", "正在准备…")
-        self.bar.show()
+        if not quiet:  # started together with Windows: nobody is waiting for it
+            self.bar.show()
+        else:
+            self.bar.hide()
 
     def _build(self, s: Settings) -> None:
         self.theme = s.theme
         self.look = lk.Look(self.root, s.theme, self._scale)
-        self.cards = Cards(self.look, lambda: self.bar.rect(), on_answer=lambda cid, option: self.engine.call(self.engine.answer, cid, option))
+        self.cards = Cards(self.look, self._under_the_cards, on_answer=lambda cid, option: self.engine.call(self.engine.answer, cid, option))
         self.canvas = Canvas(self.look, hidden=not s.show_marks_in_recordings, on_show=self._on_top)
-        self.bar = Bar(self.look, self.does, mode=s.mode, hotkey=HOTKEYS[s.hotkey], pos=s.bar_pos)
+        self.bar = Bar(self.look, self.does, mode=s.mode, hotkey=HOTKEYS[s.hotkey], pos=s.bar_pos, said=self._said)
+
+    def _under_the_cards(self) -> tuple[int, int, int, int]:
+        self.bar.grow()
+        return self.bar.rect()
 
     def start(self) -> None:
         self.engine.start()
@@ -155,7 +167,8 @@ class App:
             self._slow = now
             if self.cards.active:
                 self.cards.tick(now)
-            if self._offer is not None and self.ready and not (self.busy or self.cards.active or self.bar.hidden):
+            self._quiet_times(now)
+            if self._offer is not None and self.ready and not (self.busy or self.cards.active or not self.bar.visible):
                 n, self._offer = self._offer, None
                 self.cards.update(n, self._update)
             for name in ("history", "flows"):
@@ -167,6 +180,19 @@ class App:
             if self.once is not None and self.once.called():
                 self.bar.show()
 
+    def _quiet_times(self, now: float) -> None:
+        """Nothing goes on: the bar takes less room, and none at all while a film or a slide show has the screen."""
+        bar, e = self.bar, self.engine
+        idle = self.ready and not self.busy and bar.mic in ("off", "standby") and bar.recording is None and not self.cards.active
+        if not (idle and not bar.hidden and not bar.typing and lk.screen_taken(bar.rect())):
+            self._full = 0.0
+            bar.make_way(False)
+        elif not self._full:
+            self._full = now
+        elif now - self._full >= FULL_S:
+            bar.make_way(True)
+        bar.rest(idle and e.settings.shrink and (bool(e.history) or self._quiet) and not self.pages)
+
     def _trouble(self, kind: Any, exc: Any, trace: Any) -> None:
         print("[SuiSheng] " + "".join(traceback.format_exception(kind, exc, trace))[-1500:], flush=True)
 
@@ -174,7 +200,12 @@ class App:
     def on_ready(self) -> None:
         self.ready = True
         self.bar.set_state("idle")
-        if self.new_user:
+        self._said[:0] = [(e.title, False) for e in reversed(self.engine.history[:30])]
+        if self._quiet:
+            self.bar.show()
+            if self.engine.settings.shrink:
+                self.bar.shrink()
+        elif self.new_user:
             self.open("settings")
 
     def on_state(self, name: str, detail: str = "") -> None:
@@ -189,6 +220,7 @@ class App:
         if self._aside:
             self._step_back()
         if status == "ok":
+            self.bar.step(text)
             if rect and self.canvas.hidden and not self.engine.exposed:  # in a screenshot the flash would pass for a change
                 self.canvas.flash(rect)
         else:
@@ -208,8 +240,17 @@ class App:
         self.canvas.let_go()
         if state == "done":
             self.bar.flash(note if note and len(note) <= 30 else "完成", "green")
+        elif state == "failed" and note:
+            setup = (("打开设置", lambda: self.open("settings", "model")),) if _SET_UP.search(note) else ()
+            self.cards.notice(note, "warn", buttons=(*setup, ("再试一次", lambda: self.does("again")), ("改一改", lambda: self.bar.put(*self.engine.last_goal))))
         elif note:
-            self.cards.notice(note, "warn" if state == "failed" else "info")
+            self.cards.notice(note, "info")
+
+    def on_retitle(self, title: str) -> None:
+        self.bar.flash(title, "accent", 1.6)
+
+    def on_learned(self, word: str) -> None:
+        self.cards.notice(f"记住了“{word}”，以后读音一样就写成它", "ok", buttons=(("不用记", lambda: self.engine.call(self.engine.forget_word, word)),), name="learned")
 
     def on_kept(self, _ts: float) -> None:
         self.bar.can_keep = True
@@ -231,14 +272,14 @@ class App:
         self.bar.flash(f"{'排在后面' if kind == 'after' else '收到'}：{text}", "accent", 1.8)
 
     def on_mic(self, state: str) -> None:
-        if state != "off" and self.bar.hidden:
+        if state in ("on", "hearing") and not self.bar.visible:
             self.bar.show()
         self.bar.set_mic(state)
 
     def on_card(self, cid: int, card: Any) -> None:
-        self.cards.ask(cid, card)
-        if self.bar.hidden:
+        if not self.bar.visible:
             self.bar.show()
+        self.cards.ask(cid, card)
 
     def on_card_gone(self, cid: int) -> None:
         self.cards.gone(cid)
@@ -353,6 +394,10 @@ class App:
             self.cards.arrange()
         elif what == "say":
             e.call(e.submit, args[0], "text")
+        elif what == "correct":
+            e.call(e.correct, *args)
+        elif what == "again":
+            e.call(e.once_more)
         elif what == "mic":
             e.call(e.toggle_mic)
         elif what == "stop":
@@ -399,11 +444,13 @@ class App:
             return
         if page is not None:
             page.close()
-        gone = lambda: self.pages.pop(name, None)  # noqa: E731
+        gone = lambda: self._gone(name)  # noqa: E731
         if name == "settings":
             page = pages.SettingsPage(self.look, self.engine, tab=tab or "model", on_close=gone, on_open=self.open, kept_out=lambda: self.bar.win.kept_out and self.canvas.kept_out, restart=self.restart)
         elif name == "history":
             page = pages.HistoryPage(self.look, self.engine, on_close=gone, again=lambda title: self.does("say", title), keep=lambda ts: self.engine.call(self.engine.flow_from_task, ts))
+        elif name == "help":
+            page = pages.HelpPage(self.look, on_close=gone, pick=self.bar.put, hotkey=self.bar.hotkey)
         elif name == "flows":
             import flows
 
@@ -413,8 +460,15 @@ class App:
         self.pages[name] = page
         page.show()
 
+    def _gone(self, name: str) -> None:
+        self.pages.pop(name, None)
+        if name == "settings" and self.new_user and self.engine.settings.vendor and not self._closing:  # the first thing a new user wants to know
+            self.new_user = False
+            self.root.after_idle(lambda: self.open("help"))
+
     def _dress_again(self, s: Settings) -> None:
         """Other colors: make every window anew."""
+        new, self.new_user = self.new_user, False
         opened, before = {n: getattr(p, "tab", "") for n, p in self.pages.items()}, self.pages.get("flows")
         if before is not None:
             before._take()
@@ -436,6 +490,7 @@ class App:
             self.open(name, tab)
         if before is not None:
             self.pages["flows"].take_over(before)
+        self.new_user = new
 
     def _close_pages(self) -> None:
         for name, page in list(self.pages.items()):
@@ -497,8 +552,10 @@ def _main() -> int:
     from skydive_agent.actions.windows_executor import enable_windows_dpi_awareness
 
     once = OneCopy()
+    quiet = "--quiet" in sys.argv
     if not once.first and not ("--after-restart" in sys.argv and once.wait(10)):
-        once.call()
+        if not quiet:
+            once.call()
         return 0
     store = Store()
     path = log.start(store.folder)
@@ -506,11 +563,14 @@ def _main() -> int:
     enable_windows_dpi_awareness()
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SuiSheng")
+    from skydive_agent.app import startup
+
+    startup.keep_true()
     os.chdir(store.folder if store.folder.is_dir() else HERE)
     root = window()
     root.withdraw()
     root.title("随声")
-    app = App(root, once=once)
+    app = App(root, once=once, quiet=quiet)
     if "--after-trouble" in sys.argv:
         app.on_notice("刚才出错关掉了，已经重新打开。", "warn")
     elif "--after-update" in sys.argv:

@@ -27,7 +27,7 @@ _EDGE = "。，！？,.!?…~～、；;：: "
 _NOISE = {"嗯", "嗯嗯", "啊", "呃", "额", "哦", "噢", "喔", "唉", "哎", "诶", "欸", "喂", "唔", "哈", "呵", "咳", "我", "그", "음", "어", "네", "うん", "ん", "あ", "はい",
           "uh", "um", "hm", "hmm", "mm", "ah", "oh", "yeah", "the", "you", "a", "i", "p", "so", "and", "it", "to", "is", "thank you", "bye"}
 _READABLE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
-_GOES_ON = re.compile(r"(?:然后|接着|再|把|给|跟|和|在|到|用|从|对|向|说|写|叫|是|的|帮我|请|还有|以及|比如|就是|那个|这个|一下|搜索|输入|打开|and|to|the)$", re.I)
+_GOES_ON = re.compile(r"(?:在.{1,8}[上里中]|然后|接着|再|把|给|跟|和|在|到|用|从|对|向|说|写|叫|是|的|帮我|请|还有|以及|比如|就是|那个|这个|(?:搜索?|(?<!检)查|找)一下|搜索|输入|打开|and|to|the)$", re.I)
 
 
 def is_noise(text: str) -> bool:
@@ -56,6 +56,46 @@ def fix_words(text: str, words: Iterable[str]) -> str:
                 text = text[:i] + word + text[i + len(word) :]
                 break
     return text
+
+
+# Whoever speaks to the program begins with its name. The recognizer writes it in several ways that sound the same.
+_CALL = re.compile(r"^(?:(?:嗨|嘿|喂|哎|诶|你好|hi|hey|hello)[，,。 ]*)?([\u4e00-\u9fff]{2})(?:[，,。！!？?、 ]*([\u4e00-\u9fff]{2})(?=[，,。！!？?、 ]|$))?[，,。！!？?、 ]*", re.I)
+
+
+def called(text: str) -> str | None:
+    """What was said after "随声"; "" when that was all, None when nobody has called."""
+    s = (text or "").strip()
+    m = _CALL.match(s)
+    if m is None or soft(pinyin(m.group(1))) != _NAME:
+        return None
+    twice = m.group(2) is not None and soft(pinyin(m.group(2))) == _NAME
+    rest = s[m.end() if twice else m.end(1) :].lstrip("，,。！!？?、 ")
+    return rest if rest.strip(_EDGE) else ""
+
+
+_NAME = soft(pinyin("随声"))
+_SURNAMES = frozenset("王李张刘陈杨黄赵吴周徐孙马朱胡郭何林高罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤温康施文牛樊葛邢安齐易乔伍庞颜倪庄聂章鲁岳翟殷詹申欧耿关兰焦俞左柳甘祝包宁尚符舒阮柯纪梅童凌毕单季裴霍涂成苗谷盛曲翁冉骆蓝路游辛靳管柴蒙鲍华喻祁蒲房滕屈饶解牟艾尤阳时穆农司卓古吉缪简车项连芦麦褚娄窦戚岑景党宫费卜冷晏席卫米柏宗瞿桂全佟应臧闵苟邬边卞姬师和仇栾隋商刁沙荣巫寇桑郎甄丛仲虞敖巩明佘池查麻苑迟邝")
+
+
+def lesson(heard: str, meant: str, known: Iterable[str] = ()) -> str:
+    """The user has corrected a misheard sentence. The word to remember, "" when there is nothing that would help the next time."""
+    a, b = heard.strip(_EDGE), meant.strip(_EDGE)
+    changes = [op for op in SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if op[0] != "equal"]
+    if len(changes) != 1 or changes[0][0] != "replace":
+        return ""
+    _, i, j, k, n = changes[0]
+    new = b[k:n]
+    if j - i != n - k or not all("\u4e00" <= c <= "\u9fff" for c in a[i:j] + new):
+        return ""
+    words = [w for w in sorted(known, key=len, reverse=True) if len(w) >= 2 and any(m.start() <= k and m.end() >= n for m in re.finditer(re.escape(w), b))]
+    before, after = b[max(0, k - 1) : k], b[n : n + 1]
+    if before in _SURNAMES and len(new) <= 2:
+        words.append(before + new)
+    if len(new) >= 2:
+        words.append(new)
+    elif new in _SURNAMES and "\u4e00" <= after <= "\u9fff":
+        words.append(new + after)
+    return next((w for w in words if fix_words(a, [w]) == b), "")  # it has to lead to exactly what the user wrote
 
 
 def is_echo(heard: str, spoken: str) -> bool:
@@ -104,6 +144,7 @@ class Listener:
         self.t = timing or Timing()
         self.words: list[str] = []
         self.held = False  # the key is down: only the user ends the sentence
+        self.calm = False  # waiting for the name only: a look at the beginning is enough
         self.level = -90.0  # loudness of the last frame, for the meter
         self.quiet_ms = 0  # since anything was said
         self._rest = b""
@@ -166,7 +207,7 @@ class Listener:
         if voiced:
             u.voiced_to = len(u.audio)
         covered = u.known[0] >= u.voiced_to
-        if (u.silence_ms >= self.t.look_ms and not covered) or (voiced and _ms(len(u.audio) - u.known[0]) >= self.t.partial_ms):
+        if (u.silence_ms >= self.t.look_ms and not covered) or (voiced and _ms(len(u.audio) - u.known[0]) >= self.t.partial_ms and not (self.calm and _ms(len(u.audio)) > 2600)):
             self._look(u)
         if self.held:
             return

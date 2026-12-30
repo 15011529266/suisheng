@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 import tkinter as tk
 import unicodedata
@@ -37,7 +38,8 @@ class _Api:
         for name, res, args in (
             ("GetWindowLongPtrW", ctypes.c_ssize_t, [h, i]), ("SetWindowLongPtrW", ctypes.c_ssize_t, [h, i, ctypes.c_ssize_t]), ("SetWindowDisplayAffinity", wintypes.BOOL, [h, wintypes.DWORD]),
             ("GetForegroundWindow", h, []), ("SetForegroundWindow", wintypes.BOOL, [h]), ("GetAsyncKeyState", ctypes.c_short, [i]), ("GetWindowRect", wintypes.BOOL, [h, ctypes.POINTER(wintypes.RECT)]),
-            ("IsWindowVisible", wintypes.BOOL, [h]), ("IsIconic", wintypes.BOOL, [h]), ("SystemParametersInfoW", wintypes.BOOL, [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]),
+            ("IsWindowVisible", wintypes.BOOL, [h]), ("IsIconic", wintypes.BOOL, [h]), ("GetClassNameW", i, [h, wintypes.LPWSTR, i]), ("GetWindowThreadProcessId", wintypes.DWORD, [h, ctypes.POINTER(wintypes.DWORD)]),
+            ("MonitorFromRect", ctypes.c_void_p, [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]), ("GetMonitorInfoW", wintypes.BOOL, [ctypes.c_void_p, ctypes.c_void_p]), ("SystemParametersInfoW", wintypes.BOOL, [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]),
         ):
             fn = getattr(self.u, name)
             fn.restype, fn.argtypes = res, args
@@ -98,6 +100,29 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     if a is None or not a.u.IsWindowVisible(hwnd) or a.u.IsIconic(hwnd) or not a.u.GetWindowRect(hwnd, ctypes.byref(r)):
         return None
     return r.left, r.top, r.right, r.bottom
+
+
+_SHELL = ("Progman", "WorkerW", "Shell_TrayWnd", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging")
+
+
+class _Monitor(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("all", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+
+def screen_taken(place: tuple[int, int, int, int]) -> bool:
+    """A film, a game or a slide show of another program fills the monitor that `place` is on. A maximized window does not count."""
+    a, hwnd = api(), foreground()
+    if a is None or not hwnd or (r := window_rect(hwnd)) is None:
+        return False
+    style, pid, name = a.u.GetWindowLongPtrW(hwnd, -16), wintypes.DWORD(), ctypes.create_unicode_buffer(80)
+    a.u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    a.u.GetClassNameW(hwnd, name, 80)
+    if style & 0xC00000 == 0xC00000 or style & 0x1000000 or pid.value == os.getpid() or name.value in _SHELL:
+        return False
+    m = _Monitor(size=ctypes.sizeof(_Monitor))
+    if not a.u.GetMonitorInfoW(a.u.MonitorFromRect(ctypes.byref(wintypes.RECT(*place)), 2), ctypes.byref(m)):
+        return False
+    return r[0] <= m.all.left and r[1] <= m.all.top and r[2] >= m.all.right and r[3] >= m.all.bottom
 
 
 def work_area(root: tk.Misc) -> tuple[int, int, int, int]:

@@ -44,13 +44,17 @@ Check "closed in order" ($app.ExitCode -eq 0)
 & "$PSScriptRoot\check_update.ps1" (Split-Path $Setup) -Local
 Check "updates from inside the program" $?
 
-Start-Process "$home_\SuiSheng.exe"
+$run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+Set-ItemProperty $run "SuiSheng" "`"$home_\SuiSheng.exe`" --quiet"
+$quiet = Start-Process "$home_\SuiSheng.exe" "--quiet" -PassThru   # as Windows does it
 Start-Sleep 5
+Check "opened quietly" (-not $quiet.HasExited)
 $quit = Start-Process "$home_\SuiSheng.exe" "--quit" -PassThru -Wait
 Check "closes when asked" ($quit.ExitCode -eq 0)
 Set-Content "$home_\mine.txt" "a file of the user"
 Start-Process "$home_\Uninstall.exe" "/S" -Wait
 Until "removed" { -not (Test-Path "$home_\python") -and -not (Test-Path "$home_\SuiSheng.exe") } 60
+Check "no longer opened together with Windows" ($null -eq (Get-ItemProperty $run).SuiSheng)
 Check "other files stay" (Test-Path "$home_\mine.txt")
 Check "settings stay" (Test-Path "$data\logs")
 Check "shortcut gone" (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\随声.lnk"))

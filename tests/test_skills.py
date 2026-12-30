@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 
 import pytest
@@ -201,8 +202,73 @@ def test_site_button_or_file_when_there_is_no_such_program(tmp_path):
 
 def test_unknown_names_go_to_the_model(tmp_path):
     b = Bench(tmp_path, form(), model=Model(*['done "好"'] * 9))
-    b.say("打开第三个视频", "打开微信给张三发消息说明天开会", "点一份黄焖鸡外卖", "关闭所有广告", "刷新", "帮我写一封请假邮件")
+    b.say("打开第三个视频", "把这个窗口里的内容发给张三", "点一份黄焖鸡外卖", "关闭所有广告", "刷新", "帮我写一封请假邮件")
     assert b.asked_model == 6 and not b.system.started
+
+
+# ------------------------------------------------------------------ several things in one sentence
+def test_several_things_are_done_one_after_the_other_without_a_model(tmp_path):
+    b = Bench(tmp_path, form())
+    b.system.opens["记事本"] = notepad()
+    assert b.say("打开记事本，输入今天很好，然后全选，再把音量调到三十") == ("done", "4 件事都做好了")
+    assert b.kit.d.win(10).controls[-1].text == "今天很好" and b.d.win(10).keys[-1:] == [("ctrl", "a")] or b.system.volume == 30
+    assert b.system.volume == 30 and not b.asked_model and [t for s, t in b.ui.log if s == "ok"][0].endswith("记事本")
+
+
+def test_the_model_gets_the_rest_and_knows_what_has_been_done(tmp_path):
+    b = Bench(tmp_path, form(), model=Model('done "写好了"'))
+    b.system.opens["记事本"] = notepad()
+    assert b.say("打开记事本，写一首关于春天的诗") == ("done", "写好了")
+    r = b.model.requests[0]
+    assert "打开记事本，写一首关于春天的诗" in r.goal and "本机已经做完了，不要重复：打开记事本" in r.goal.replace("“", "").replace("”", "") and "记事本" in r.now
+    assert len(b.system.started) == 1 and b.asked_model == 1
+
+
+def test_a_step_that_does_not_work_goes_to_the_model_with_the_reason(tmp_path):
+    b = Bench(tmp_path, form(), model=Model('done "好"'))
+    assert b.say("把音量调到三十，点不存在的按钮，然后截图")[0] == "done"
+    r = b.model.requests[0]
+    assert b.system.volume == 30 and "音量 30%" in r.goal and "“点不存在的按钮”没有直接做成" in r.now and not list(b.system.root.glob("Pictures/**/*.png"))
+    b.pilot.has_model = lambda: False
+    b.kit.d.win(30).controls.clear()
+    assert b.say("音量调到四十，切换窗口，然后静音") == ("failed", "做到“切换窗口”停下了：没有别的窗口了") and b.system.volume == 40 and not b.system.muted
+
+
+def test_a_message_that_may_have_been_sent_is_not_sent_again_by_the_model(tmp_path, monkeypatch):
+    b = Bench(tmp_path, form(), model=Model('done "好"'))
+
+    async def unsure(intent, pilot):
+        return b.skills._done("没有看到发出去的消息，请看一眼", "failed")
+
+    monkeypatch.setattr(b.skills, "_on_chat", unsure)
+    assert b.say("音量调到三十，然后给张三发消息说我到了") == ("failed", "做到“给张三发消息说我到了”停下了：没有看到发出去的消息，请看一眼") and not b.asked_model
+
+
+def test_talking_during_the_steps_brings_in_the_model(tmp_path):
+    b = Bench(tmp_path, form(), model=Model('done "改好了"'))
+    b.system.opens["记事本"] = notepad()
+
+    async def go():
+        await b.pilot.submit("打开记事本，输入你好，然后全选")
+        await until(lambda: b.system.started)
+        await b.pilot.submit("不对，写成大家好", source="voice")
+        await asyncio.wait_for(b.pilot.wait(), 20)
+
+    b.run(go())
+    assert b.asked_model == 1 and "不对，写成大家好" in b.model.requests[0].now and "打开记事本，输入你好，然后全选" in b.model.requests[0].goal
+    assert b.ui.ended == [("打开记事本，输入你好，然后全选", "done", "改好了")]
+
+
+def test_the_modes_apply_to_several_things_as_well(tmp_path):
+    b = Bench(tmp_path, form(), answers=("all", "no"), mode="plan")
+    assert b.say("音量调到三十，然后静音")[0] == "done" and b.system.muted and [c.lines for c in b.ui.cards] == [("音量调到三十", "静音")]
+    assert b.say("音量调到五十，取消静音") == ("stopped", "没有执行") and b.system.volume == 30 and b.system.muted and not b.pilot.scripted
+
+
+def test_the_time_and_the_date_need_no_model(tmp_path):
+    b = Bench(tmp_path, form())
+    b.say("现在几点了", "今天星期几？")
+    assert not b.asked_model and re.fullmatch(r"现在 \d+:\d\d", b.ui.said[0]) and re.fullmatch(r"今天是 \d+ 年 \d+ 月 \d+ 日，星期[一二三四五六日]", b.ui.said[1])
 
 
 def test_closing_a_program(tmp_path):

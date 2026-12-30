@@ -276,6 +276,8 @@ Section "Uninstall"
   Delete "$DESKTOP\随声.lnk"
   DeleteRegKey HKCU "${KEY}"
   DeleteRegKey HKCU "Software\SuiSheng"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SuiSheng"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "SuiSheng"
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "设置、历史和日志要一起删掉吗？$\n以后还想再装的话，点“否”。" /SD IDNO IDNO keep
     RMDir /r "$LOCALAPPDATA\SuiSheng"
   keep:

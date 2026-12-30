@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 import tkinter as tk
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 if __package__:
@@ -166,9 +166,9 @@ class Cards:
         if (s := self._all.get("reply")) is not None and not s.until:
             self.drop("reply")
 
-    def notice(self, text: str, kind: str = "info", *, seconds: float = 0.0) -> None:
+    def notice(self, text: str, kind: str = "info", *, seconds: float = 0.0, buttons: Sequence[tuple[str, Callable[[], None]]] = (), name: str = "notice") -> None:
         look, sp = self.look, self.look.sp
-        shown, body = self._open("notice", 3, time.monotonic() + (seconds or max(3.5, len(text) / 7) + (3 if kind == "warn" else 0)))
+        shown, body = self._open(name, 3, time.monotonic() + (seconds or max(3.5, len(text) / 7) + (3 if kind == "warn" else 0)))
         row = look.frame(body)
         row.pack(fill="x")
         color = {"warn": "amber", "ok": "green"}.get(kind, "accent")
@@ -176,6 +176,12 @@ class Cards:
         look.show(mark, look.glyph({"warn": "warning", "ok": "check"}.get(kind, "waveform"), 17, color))
         mark.pack(side="left", padx=(0, sp(9)), anchor="n", pady=sp(1))
         look.label(row, text, 13, width=sp(WIDTH - 80)).pack(side="left")
+        if buttons:
+            shown.until += 8
+            line = look.frame(body)
+            line.pack(fill="x", pady=(sp(12), 0))
+            for i, (caption, act) in enumerate(buttons):
+                look.button(line, caption, lambda act=act: (self.drop(name), act()), "primary" if i == 0 and kind == "warn" else "plain", size=12, height=28).pack(side="right", padx=(sp(8), 0))
         self._show(shown)
 
     # ------------------------------------------------------------------ a new version
