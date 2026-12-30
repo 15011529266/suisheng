@@ -606,3 +606,106 @@ def test_lines_break_the_chinese_way(root):
 
 def test_nothing_can_hide_in_a_card():
     assert lk.visible("rm\u200b -rf\u202e x\r\n\ty\x07") == "rm⟨U+200B⟩ -rf⟨U+202E⟩ x\n\ty⟨U+0007⟩" and lk.visible("好 👨‍👩‍👧 é") == "好 👨‍👩‍👧 é"
+
+
+# ------------------------------------------------------------------ a new version
+def news(kind, version="9.1.0", **kw):
+    from skydive_agent.app.update import News
+
+    return News(kind, version, ("更新只要几秒", "修了几个小问题"), 4_266_032, **kw)
+
+
+def told(u, n):
+    u.prog.engine.news = n
+    u.app.on_update(n)
+    u.root.update()
+
+
+def card(u):
+    return s.win if (s := u.app.cards._all.get("update")) is not None else None
+
+
+def test_a_new_version_is_offered_once_and_when_nothing_is_going_on(ui, monkeypatch):
+    u, did = ui(), []
+    for name in ("update_now", "update_later", "update_cancel", "update_install"):
+        monkeypatch.setattr(u.prog.engine, name, lambda name=name: did.append(name))
+    u.app.on_state("acting", "")
+    told(u, news("found"))
+    u.spin(0.5)
+    assert card(u) is None
+    u.app.on_state("idle")
+    win = u.until(lambda: card(u))
+    assert "随声有新版 9.1.0" in u.texts(win) and "更新只要几秒" in u.texts(win) and "4.3 MB" in u.texts(win)
+    u.click("以后再说", win)
+    u.until(lambda: did == ["update_later"])
+    told(u, news("found"))
+    u.spin(0.5)
+    assert card(u) is None  # said once is enough; the menu still has it
+    u.app.bar.open_menu()
+    assert "更新到 9.1.0" in u.texts(u.app.bar._menu)
+    u.app.does("update", "now")
+    u.until(lambda: did == ["update_later", "update_now"])
+
+
+def test_a_version_the_user_does_not_want_now_is_not_offered_after_the_next_start(ui):
+    u = ui(settings=Settings(update_later="9.1.0"))
+    told(u, news("found"))
+    u.spin(0.5)
+    assert card(u) is None
+    told(u, news("found", "9.2.0"))
+    assert u.until(lambda: card(u))
+
+
+def test_the_card_shows_how_far_the_download_is(ui, monkeypatch):
+    u, did = ui(), []
+    monkeypatch.setattr(u.prog.engine, "update_install", lambda: did.append("install"))
+    monkeypatch.setattr(u.prog.engine, "update_cancel", lambda: did.append("cancel"))
+    told(u, news("loading"))
+    first = card(u)
+    told(u, news("loading", done=2_133_016))
+    assert card(u) is first and "2.1 MB，共 4.3 MB" in u.texts(first)
+    u.click("取消", first)
+    u.until(lambda: did == ["cancel"])
+    told(u, news("ready"))
+    u.until(lambda: did == ["cancel", "install"])
+    assert "正在安装 9.1.0" in u.texts(card(u))
+    told(u, news("failed", text="没有装上，现在的版本没有动", asked=True))
+    assert "没有装上，现在的版本没有动" in u.texts(card(u)) and u.button("再试一次", card(u)) and u.button("用浏览器下载", card(u))
+    u.click("关闭", card(u))
+    assert card(u) is None
+
+
+def test_an_unsaved_routine_stops_the_update_when_the_user_says_so(ui, monkeypatch):
+    from tkinter import messagebox
+
+    u, did = ui(), []
+    monkeypatch.setattr(u.prog.engine, "update_install", lambda: did.append("install"))
+    monkeypatch.setattr(u.prog.engine, "update_cancel", lambda: did.append("cancel"))
+    u.app.open("flows")
+    monkeypatch.setattr(type(u.app.pages["flows"]), "unsaved", property(lambda self: True), raising=False)
+    monkeypatch.setattr(messagebox, "askyesno", lambda title, text, **kw: "要更新吗" not in text)
+    told(u, news("ready"))
+    u.until(lambda: did == ["cancel"])
+
+
+def test_the_settings_say_which_version_there_is(ui, monkeypatch):
+    from pathlib import Path
+
+    u, did = ui(), []
+    monkeypatch.setattr(u.prog.engine, "update_look", lambda asked: did.append("look"))
+    monkeypatch.setattr(u.prog.engine, "update_now", lambda: did.append("now"))
+    u.prog.engine.updater.root = Path("C:/SuiSheng")
+    u.app.open("settings", "about")
+    win = u.app.pages["settings"].win
+    u.click("检查更新", win)
+    u.until(lambda: did == ["look"])
+    told(u, news("latest", "", asked=True))
+    assert "已经是最新版" in u.texts(win)
+    told(u, news("found", asked=True))
+    assert "有新版 9.1.0" in u.texts(win)
+    u.click("更新", win)
+    u.until(lambda: did == ["look", "now"])
+    told(u, news("failed", "", text="连不上 GitHub", asked=False))
+    assert "连不上 GitHub" in u.texts(win) and card(u) is None or "连不上" not in u.texts(card(u))
+    u.app.pages["settings"].draw("voice")
+    told(u, news("found"))  # the line is not there now

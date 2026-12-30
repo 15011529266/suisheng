@@ -130,7 +130,7 @@ def screen_scale(root: tk.Misc) -> float:
 # ------------------------------------------------------------------ pictures
 @lru_cache(maxsize=256)
 def icon(name: str, size: int, color: str) -> Image.Image:
-    if name not in ("mic", "chevron", "more", "copy", "check", "play", "eye", "plus", "off"):
+    if name not in ("mic", "chevron", "more", "copy", "check", "play", "eye", "plus", "off", "download"):
         return ui_theme.render_icon(name, size, color)
     s = size * 4
     img = Image.new("RGBA", (s, s))
@@ -163,6 +163,10 @@ def icon(name: str, size: int, color: str) -> Image.Image:
     elif name == "plus":
         d.line(at(0.5, 0.2, 0.5, 0.8), fill=color, width=w)
         d.line(at(0.2, 0.5, 0.8, 0.5), fill=color, width=w)
+    elif name == "download":
+        d.line(at(0.5, 0.12, 0.5, 0.64), fill=color, width=w)
+        d.line(at(0.28, 0.44, 0.5, 0.66, 0.72, 0.44), fill=color, width=w, joint="curve")
+        d.line(at(0.14, 0.62, 0.14, 0.86, 0.86, 0.86, 0.86, 0.62), fill=color, width=w, joint="curve")
     elif name == "off":
         d.arc(at(0.18, 0.2, 0.82, 0.84), -50, 230, fill=color, width=w)
         d.line(at(0.5, 0.12, 0.5, 0.48), fill=color, width=w)

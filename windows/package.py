@@ -2,6 +2,8 @@
 
 dist/SuiSheng/            the program with its own Python, all packages and the speech model
 dist/SuiSheng-Setup.exe   the installer made from it
+dist/SuiSheng-Update.exe  the same without Python and the speech model, for who has those already
+dist/update.json          what an installed SuiSheng reads to find out about this version
 
 Needs Python 3.12 (the byte code has to match), uv, Go 1.21+ and NSIS (makensis).
 Nothing is downloaded on the user's computer: everything comes from here, pinned by hash.
@@ -12,6 +14,7 @@ import argparse
 import compileall
 import concurrent.futures
 import hashlib
+import inspect
 import json
 import os
 import py_compile
@@ -85,7 +88,20 @@ def drop(base: Path, patterns: tuple[str, ...]) -> None:
 
 
 def version() -> str:
-    return re.search(r'^VERSION = "([\d.]+)"', (ROOT / "windows/pages.py").read_text("utf-8"), re.M)[1]  # type: ignore[index]
+    return re.search(r'^VERSION = "([\d.]+)"', (ROOT / "src/skydive_agent/app/version.py").read_text("utf-8"), re.M)[1]  # type: ignore[index]
+
+
+def runtime() -> str:
+    """The name of Python, the packages and the speech model as they are put together here. An update needs them only when it changes."""
+    what = [FILES, PYTHON_EXTRA, PACKAGE_EXTRA, (ROOT / "windows/requirements.txt").read_text("utf-8"), inspect.getsource(put_python), inspect.getsource(put_voice)]
+    return hashlib.sha256(json.dumps(what).encode()).hexdigest()[:16]
+
+
+def news() -> list[str]:
+    """The points at the top of the release notes, as plain text."""
+    path = ROOT / "docs" / "releases" / f"{version()}.md"
+    lines = path.read_text("utf-8").splitlines() if path.is_file() else []
+    return [re.sub(r"\*\*|`", "", ln[2:]).strip() for ln in lines if ln.startswith("- ")][:4]
 
 
 # ---------------------------------------------------------------------- the parts, each into its own folder
@@ -131,6 +147,7 @@ def put_program(out: Path) -> None:
     for name in ("suisheng", "look", "bar", "cards", "canvas", "pages", "flows", "ui_theme"):
         shutil.copy2(ROOT / "windows" / f"{name}.py", out / "windows")
     shutil.copytree(ROOT / "windows" / "licenses", out / "licenses", dirs_exist_ok=True)
+    (out / "runtime.txt").write_text(runtime(), "ascii")
     (out / "assets").mkdir()
     for name in ("SuiSheng.ico", "SuiSheng.png"):
         shutil.copy2(ROOT / "assets" / name, out / "assets")
@@ -162,12 +179,23 @@ def byte_code(out: Path) -> None:
         compileall.compile_dir(out / part, quiet=2, workers=0, stripdir=str(out), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
 
 
-def installer(out: Path, dist: Path, quick: bool) -> Path:
-    setup = dist / "SuiSheng-Setup.exe"
+def installer(out: Path, dist: Path, quick: bool, small: bool = False) -> Path:
+    setup = dist / f"SuiSheng-{'Update' if small else 'Setup'}.exe"
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file()) // 1024
     flag = "/" if os.name == "nt" else "-"
-    run("makensis", f"{flag}V2", f"{flag}INPUTCHARSET", "UTF8", f"{flag}DVERSION={version()}", f"{flag}DSOURCE={out}", f"{flag}DTARGET={setup}", f"{flag}DSIZE={size}", *([f"{flag}DQUICK"] if quick else []), ROOT / "windows" / "installer.nsi")
+    run("makensis", f"{flag}V2", f"{flag}INPUTCHARSET", "UTF8", f"{flag}DVERSION={version()}", f"{flag}DSOURCE={out}", f"{flag}DTARGET={setup}", f"{flag}DSIZE={size}", f"{flag}DRUNTIME={runtime()}",
+        *([f"{flag}DQUICK"] if quick else []), *([f"{flag}DSMALL"] if small else []), ROOT / "windows" / "installer.nsi")
     return setup
+
+
+def announce(out: Path, dist: Path, full: Path, small: Path) -> None:
+    def weight(*parts: str) -> int:
+        return sum(p.stat().st_size for part in parts for p in ((out / part).rglob("*") if (out / part).is_dir() else (out / part,)) if p.is_file())
+
+    program = weight("src", "windows", "assets", "licenses", "SuiSheng.exe")
+    entry = lambda p, disk: {"name": p.name, "size": p.stat().st_size, "sha256": sha(p), "disk": disk}  # noqa: E731
+    data = {"version": version(), "runtime": runtime(), "full": entry(full, program + weight("python", "models")), "small": entry(small, program), "news": news()}
+    (dist / "update.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
 
 
 def main() -> int:
@@ -199,8 +227,10 @@ def main() -> int:
     shutil.rmtree(work)
     say(f"{out}: {sum(p.stat().st_size for p in out.rglob('*') if p.is_file()) / 1e6:.0f} MB")
     if not a.no_installer:
-        setup = installer(out, a.dist.resolve(), a.quick)
-        say(f"{setup}: {setup.stat().st_size / 1e6:.0f} MB, SHA-256 {sha(setup)}")
+        small, setup = (installer(out, a.dist.resolve(), a.quick, s) for s in (True, False))
+        announce(out, a.dist.resolve(), setup, small)
+        for p in (setup, small):
+            say(f"{p}: {p.stat().st_size / 1e6:.1f} MB, SHA-256 {sha(p)}")
     return 0
 
 

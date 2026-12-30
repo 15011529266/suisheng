@@ -155,6 +155,9 @@ class Settings:
     mask_other_windows: bool = True
     chats: dict[str, str] = field(default_factory=dict)
     blocked: list[str] = field(default_factory=list)
+    # updates
+    look_for_updates: bool = True
+    update_later: str = ""  # the version the user does not want to be reminded of
     # looks
     theme: str = "auto"
     show_marks_in_recordings: bool = False

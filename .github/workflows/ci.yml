@@ -1,11 +1,12 @@
 name: CI
 
 # Every push: tests on Linux, and beside them the installer, then the installer and the program on a real Windows.
-# A new version number in windows/pages.py on the branch suisheng: the same with a smaller installer. When all tests
-# have passed, it gets its tag and ends up under Releases. A version that is there already is never replaced.
+# A new version number in src/skydive_agent/app/version.py: the same with a smaller installer. When all tests have passed,
+# it gets its tag and ends up under Releases, where every installed SuiSheng finds it. A version that is there already is
+# never replaced.
 on:
   push:
-    branches: [main, suisheng]
+    branches: [main]
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
@@ -60,10 +61,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          version=$(sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p' windows/pages.py)
+          version=$(sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p' src/skydive_agent/app/version.py)
           test -n "$version"
           new=false
-          if [ "$GITHUB_REF" = refs/heads/suisheng ] && ! gh release view "v$version" > /dev/null 2>&1; then new=true; fi
+          if [ "$GITHUB_REF" = refs/heads/main ] && ! gh release view "v$version" > /dev/null 2>&1; then new=true; fi
           printf 'version=%s\nnew=%s\n' "$version" "$new" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
@@ -84,7 +85,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: setup
-          path: dist/SuiSheng-Setup.exe
+          path: |
+            dist/SuiSheng-Setup.exe
+            dist/SuiSheng-Update.exe
+            dist/update.json
           retention-days: 3
           compression-level: 0
 
@@ -181,6 +185,22 @@ jobs:
           notes="$PWD/docs/releases/$VERSION.md"
           cd setup
           zip -0 -q SuiSheng-Setup.zip SuiSheng-Setup.exe  # some programs refuse to download an .exe
-          sha256sum SuiSheng-Setup.exe SuiSheng-Setup.zip | tee SHA256.txt
+          test "$(jq -r .version update.json)" = "$VERSION"
+          sha256sum SuiSheng-Setup.exe SuiSheng-Setup.zip SuiSheng-Update.exe | tee SHA256.txt
           if [ -f "$notes" ]; then text=(--notes-file "$notes"); else text=(--generate-notes); fi
-          gh release create "v$VERSION" SuiSheng-Setup.exe SuiSheng-Setup.zip SHA256.txt --target "$GITHUB_SHA" --title "随声 $VERSION" "${text[@]}"
+          gh release create "v$VERSION" SuiSheng-Setup.exe SuiSheng-Setup.zip SuiSheng-Update.exe update.json SHA256.txt --target "$GITHUB_SHA" --title "随声 $VERSION" "${text[@]}"
+
+  published:
+    name: Update from the release
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: setup
+      - name: An older SuiSheng fetches the new one from GitHub
+        shell: powershell
+        run: ./tests/windows/check_update.ps1 setup

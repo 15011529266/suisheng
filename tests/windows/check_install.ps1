@@ -40,6 +40,10 @@ Setup   # an update while it is open: it has to close itself first
 Until "closed for the update" { $app.HasExited } 5
 Check "closed in order" ($app.ExitCode -eq 0)
 
+# From inside the program: the small package, all of it, and one that fails.
+& "$PSScriptRoot\check_update.ps1" (Split-Path $Setup) -Local
+Check "updates from inside the program" $?
+
 Start-Process "$home_\SuiSheng.exe"
 Start-Sleep 5
 $quit = Start-Process "$home_\SuiSheng.exe" "--quit" -PassThru -Wait

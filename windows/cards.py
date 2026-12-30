@@ -16,6 +16,7 @@ else:
     import look as lk
 
 WIDTH = 460
+OFFER_S = 60.0  # a new version is offered for this long
 CALM_S = 0.45  # clicks do not count before a card has been in sight for this long
 
 _NO_ANSWER = {"confirm": "后自动拒绝", "plan": "后自动取消", "privacy": "后自动拒绝", "budget": "后自动停下", "pick": "后自动取消"}
@@ -26,6 +27,12 @@ class _Shown:
         self.win, self.order, self.until = win, order, until
         self.tick: Callable[[float], None] | None = None
         self.question = 0
+        self.about: Any = None
+        self.follow: Callable[[Any], None] = lambda now: None
+
+
+def megabytes(n: int) -> str:
+    return f"{n / 1e6:.1f} MB" if n < 1e7 else f"{n / 1e6:.0f} MB"
 
 
 class Cards:
@@ -169,6 +176,50 @@ class Cards:
         look.show(mark, look.glyph({"warn": "warning", "ok": "check"}.get(kind, "waveform"), 17, color))
         mark.pack(side="left", padx=(0, sp(9)), anchor="n", pady=sp(1))
         look.label(row, text, 13, width=sp(WIDTH - 80)).pack(side="left")
+        self._show(shown)
+
+    # ------------------------------------------------------------------ a new version
+    def update(self, n: Any, act: Callable[[str], None]) -> None:
+        """What is new, how far the download is, or why it did not work. act: now | later | cancel | page"""
+        look, sp, inner = self.look, self.look.sp, self.look.sp(WIDTH - 36)
+        same = (n.kind, n.version)
+        if (s := self._all.get("update")) is not None and n.kind == "loading" and s.about == same:
+            s.follow(n)
+            return
+        shown, body = self._open("update", 2, time.monotonic() + OFFER_S if n.kind == "found" else 0.0)
+        shown.about = same
+        head = look.frame(body)
+        head.pack(fill="x")
+        bad = n.kind == "failed"
+        mark = tk.Label(head, bg=head["bg"], bd=0)
+        look.show(mark, look.glyph("warning" if bad else "download", 18, "amber" if bad else "accent"))
+        mark.pack(side="left", padx=(0, sp(9)), anchor="n", pady=sp(2))
+        title = {"found": f"随声有新版 {n.version}", "loading": f"正在下载 {n.version}", "waiting": f"{n.version} 下载好了", "failed": "没有更新成" if n.version else "没有查到新版"}.get(n.kind, f"正在安装 {n.version}")
+        look.label(head, title, 15, bold=True, width=inner - sp(30)).pack(side="left", fill="x")
+        if n.kind == "found" and n.lines:
+            self._box(body, list(n.lines), inner)
+        text = {"found": f"要下载 {megabytes(n.size)}。装好后自己重新打开，设置会保留", "waiting": "做完现在的事就更新", "failed": n.text}.get(n.kind, "" if n.kind == "loading" else "随声会自己关掉，再重新打开")
+        if text:
+            look.label(body, text, 13, "soft", width=inner).pack(fill="x", pady=(sp(9), 0))
+        buttons = {"found": (("now", "更新"), ("later", "以后再说")), "waiting": (("cancel", "先不更新"),), "loading": (("cancel", "取消"),), "failed": (("now", "再试一次"), ("page", "用浏览器下载"), ("close", "关闭"))}.get(n.kind, ())
+        if n.kind == "loading":
+            track = tk.Frame(body, bg=look.c["field"], height=sp(6), width=inner)
+            track.pack(fill="x", pady=(sp(14), 0))
+            fill = tk.Frame(track, bg=look.c["accent"])
+        row = look.frame(body)
+        row.pack(fill="x", pady=(sp(14) if buttons else 0, 0))
+        for i, (what, caption) in enumerate(buttons):
+            look.button(row, caption, lambda w=what: (self.drop("update"), act(w)), "primary" if i == 0 and n.kind != "loading" and what != "cancel" else "plain").pack(side="right", padx=(sp(8), 0))
+        if n.kind == "loading":
+            far = look.label(row, "", 12, "faint")
+            far.pack(side="left")
+
+            def follow(now: Any) -> None:
+                fill.place(x=0, y=0, relheight=1, relwidth=min(1.0, now.done / max(1, now.size)))
+                far.configure(text=f"{megabytes(now.done)}，共 {megabytes(now.size)}")
+
+            shown.follow = follow
+            follow(n)
         self._show(shown)
 
     # ------------------------------------------------------------------ questions with buttons

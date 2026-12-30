@@ -75,6 +75,38 @@ def test_the_package_holds_every_window_module_that_is_imported():
     assert seen == copied
 
 
+def test_both_packages_unpack_and_exchange_the_same_parts():
+    nsi = _text("windows/installer.nsi")
+    each = nsi[nsi.index("!macro EachPart") : nsi.index("; Moves one part")]
+    parts = re.findall(r'\$\{WHAT\} "([^"]+)"', each)
+    unpacked = re.findall(r'!insertmacro Unpack "([^"]+)"', nsi) + re.findall(r'^  File "\$\{SOURCE\}/([^"]+)"', nsi, re.M)
+    assert {p.split("\\")[0] for p in parts} == set(unpacked) and parts[-1] == "runtime.txt"  # last: an old Python never gets the new name
+    removed = nsi[nsi.index("!macro RemoveFiles") :]
+    for p in parts:
+        assert f'"$INSTDIR\\{p}"' in removed, p
+    assert "File /r \"${SOURCE}/${PART}/*\"" in nsi
+
+
+def test_the_name_of_the_runtime_changes_with_what_is_in_it(monkeypatch):
+    import package
+
+    before = package.runtime()
+    assert re.fullmatch(r"[0-9a-f]{16}", before) and package.runtime() == before
+    monkeypatch.setattr(package, "PACKAGE_EXTRA", (*package.PACKAGE_EXTRA, "x"))
+    assert package.runtime() != before
+
+
+def test_the_release_notes_begin_with_what_the_program_shows():
+    import package
+
+    from skydive_agent.app.version import VERSION
+
+    assert package.version() == VERSION
+    news = package.news()
+    assert 1 <= len(news) <= 4 and all(4 < len(n) <= 60 and "*" not in n for n in news)
+    assert _text(f"docs/releases/{VERSION}.md").startswith("- ")
+
+
 def test_the_installer_removes_only_what_it_brought():
     nsi = _text("windows/installer.nsi")
     assert 'RMDir /r "$INSTDIR"' not in nsi, "the user may have chosen a folder with other files in it"

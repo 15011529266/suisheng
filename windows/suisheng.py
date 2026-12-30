@@ -8,6 +8,7 @@ import sys
 import time
 import tkinter as tk
 import traceback
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from cards import Cards  # noqa: E402
 from skydive_agent.app import log  # noqa: E402
 from skydive_agent.app.engine import Engine  # noqa: E402
 from skydive_agent.app.settings import HOTKEYS, Settings, Store  # noqa: E402
+from skydive_agent.app.version import VERSION  # noqa: E402
 
 BUSY = ("working", "looking", "thinking", "acting", "waiting", "asking", "your_turn", "paused", "taken", "dictating")
 ASIDE_S = 1.2
@@ -85,6 +87,8 @@ class App:
         self.engine = engine
         self.busy = self.ready = self._closing = False
         self._typing = False
+        self._offer: Any = None  # a new version that has not been mentioned yet
+        self._offered: set[str] = set()
         self._aside = 0.0
         self._slow = self._drawn = 0.0
         self._tops: tuple[Any, ...] = ()
@@ -151,6 +155,9 @@ class App:
             self._slow = now
             if self.cards.active:
                 self.cards.tick(now)
+            if self._offer is not None and self.ready and not (self.busy or self.cards.active or self.bar.hidden):
+                n, self._offer = self._offer, None
+                self.cards.update(n, self._update)
             for name in ("history", "flows"):
                 if (page := self.pages.get(name)) is not None:
                     page.tick()
@@ -255,6 +262,39 @@ class App:
     def on_notice(self, text: str, kind: str = "info") -> None:
         self.cards.notice(text, kind)
 
+    # ------------------------------------------------------------------ a new version
+    def on_update(self, n: Any) -> None:
+        self.bar.newer = n.version if n.kind in ("found", "failed") else ""
+        if (page := self.pages.get("settings")) is not None:
+            page.news_changed()
+        if n.kind == "found" and not n.asked:
+            if n.version not in self._offered and n.version != self.engine.settings.update_later:
+                self._offered.add(n.version)
+                self._offer = n
+        elif n.kind in ("looking", "latest"):
+            if n.asked:
+                self.bar.flash("正在查有没有新版" if n.kind == "looking" else "已经是最新版", "accent" if n.kind == "looking" else "green", 1.6)
+        elif n.kind != "failed" or n.asked:
+            self._offer = None
+            self._offered.add(n.version)
+            self.cards.update(n, self._update)
+        if n.kind == "ready":
+            self.root.after_idle(self._put_in_place)
+
+    def _update(self, what: str) -> None:
+        e = self.engine
+        if what == "page":
+            from skydive_agent.app.update import PAGE
+
+            webbrowser.open(PAGE)
+        elif what == "now" and not e.news.version:
+            e.call(e.update_look, True)
+        elif what in ("now", "later", "cancel"):
+            e.call({"now": e.update_now, "later": e.update_later, "cancel": e.update_cancel}[what])
+
+    def _put_in_place(self) -> None:
+        self.engine.call(self.engine.update_install if self._nothing_unsaved("更新") else self.engine.update_cancel)
+
     def on_outside(self) -> None:
         if (page := self.pages.get("settings")) is not None:
             page.tools_changed()
@@ -331,17 +371,22 @@ class App:
             if what == "record" and (page := self.pages.get("flows")) is not None:
                 page.win.iconify()  # out of the way; it comes back with the result
             e.call({"record": e.record_start, "recorded": e.record_finish, "not_recorded": e.record_cancel, "keep": e.flow_from_task}[what])
+        elif what == "update":
+            self._update(args[0])
         elif what == "hide":
             self.bar.hide()
         elif what == "quit":
             self._ask_to_quit()
 
-    def _ask_to_quit(self) -> None:
+    def _nothing_unsaved(self, what: str) -> bool:
         """Asks only when something would be lost."""
         from tkinter import messagebox
 
         page = self.pages.get("flows")
-        if page is None or not page.unsaved or messagebox.askyesno("还没有保存", "有流程还没有保存，退出就没有了。要退出吗？", parent=page.win, default="no"):
+        return page is None or not page.unsaved or bool(messagebox.askyesno("还没有保存", f"有流程还没有保存，{what}后就没有了。要{what}吗？", parent=page.win, default="no"))
+
+    def _ask_to_quit(self) -> None:
+        if self._nothing_unsaved("退出"):
             self.quit()
 
     def open(self, name: str, tab: str = "") -> None:
@@ -374,7 +419,7 @@ class App:
         if before is not None:
             before._take()
         self._close_pages()
-        state, hidden = (self.bar.state, self.bar.detail, self.bar.mic), self.bar.hidden
+        state, hidden, newer = (self.bar.state, self.bar.detail, self.bar.mic), self.bar.hidden, self.bar.newer
         recording, keep = self.bar.recording, self.bar.can_keep
         self.cards.close()
         self.canvas.close()
@@ -383,7 +428,7 @@ class App:
         self._build(s)
         self.bar.set_mic(state[2])
         self.bar.set_state(*state[:2])
-        self.bar.can_keep = keep
+        self.bar.can_keep, self.bar.newer = keep, newer
         self.bar.set_recording(*(recording or (None,)))
         if not hidden:
             self.bar.show()
@@ -457,7 +502,7 @@ def _main() -> int:
         return 0
     store = Store()
     path = log.start(store.folder)
-    print(f"[SuiSheng] Start. Python {sys.version.split()[0]}, {sys.platform}, log {path.name}", flush=True)
+    print(f"[SuiSheng] {VERSION} starts. Python {sys.version.split()[0]}, {sys.platform}, log {path.name}", flush=True)
     enable_windows_dpi_awareness()
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SuiSheng")
@@ -468,6 +513,10 @@ def _main() -> int:
     app = App(root, once=once)
     if "--after-trouble" in sys.argv:
         app.on_notice("刚才出错关掉了，已经重新打开。", "warn")
+    elif "--after-update" in sys.argv:
+        app.on_notice(f"已经更新到 {VERSION}", "ok")
+    elif "--update-failed" in sys.argv:
+        app.on_notice("新版没有装上，现在还是原来的版本，可以接着用。过一会儿可以在“更多”里再点更新。", "warn")
     app.run()
     print("[SuiSheng] Closed", flush=True)
     return 0

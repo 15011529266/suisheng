@@ -37,6 +37,7 @@ class Bar:
         self._line = ("", "", False)
         self._drag: tuple[int, int] | None = None
         self._menu: tk.Toplevel | None = None
+        self.newer = ""  # a version that could be installed
         self._was_down = False
         self._away = self.hidden = False
         self._home: tuple[int, int] | None = None  # where it was before it made room for a circle
@@ -412,9 +413,10 @@ class Bar:
         self._list([(t, more, m == self.mode, lambda m=m: self.does("mode", m)) for m, t, more in MODES], 290)
 
     def open_menu(self) -> None:
+        newer = [(f"更新到 {self.newer}", "", True, lambda: self.does("update", "now"))] if self.newer else []
         keep = [("把刚才的任务存成流程", "", False, lambda: self.does("keep"))] if self.can_keep else []
         record = [] if self.recording is not None else [("录制示范", "你做一遍，它学会", False, lambda: self.does("record"))]
-        self._list([*keep, *record, ("流程和捷径", "", False, lambda: self.does("open", "flows")), ("历史记录", "", False, lambda: self.does("open", "history")), ("看看发了什么", "", False, lambda: self.does("open", "sent")), ("设置", "", False, lambda: self.does("open", "settings")),
+        self._list([*newer, *keep, *record, ("流程和捷径", "", False, lambda: self.does("open", "flows")), ("历史记录", "", False, lambda: self.does("open", "history")), ("看看发了什么", "", False, lambda: self.does("open", "sent")), ("设置", "", False, lambda: self.does("open", "settings")),
                     ("隐藏悬浮条", f"按 {self.hotkey} 会再出现", False, lambda: self.does("hide")), ("退出随声", "", False, lambda: self.does("quit"))], 210)
 
     def handles(self) -> set[int]:

@@ -23,13 +23,14 @@ else:
     import look as lk
 
 from skydive_agent.actions.desk import APP_NAMES
+from skydive_agent.app.update import PAGE
+from skydive_agent.app.version import VERSION
 from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, USES, WEB, Settings, VendorChoice
 from skydive_agent.llm.catalog import VENDORS, ModelSettings
 from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
 from skydive_agent.safety.gate import LASTING
 from skydive_agent.skills.outside import ConfigError, host_of, read_config
 
-VERSION = "0.2.2"
 TABS = (("model", "模型"), ("voice", "语音"), ("work", "操作"), ("outside", "工具"), ("privacy", "隐私"), ("about", "关于"))
 SHORT = {"qwen": "通义千问", "doubao": "豆包", "deepseek": "DeepSeek", "kimi": "Kimi", "claude": "Claude", "chatgpt": "ChatGPT", "openai": "OpenAI", "ollama": "本地模型", "custom": "其他接口"}
 LIMITS = (("0", "不限"), ("50000", "5 万"), ("100000", "10 万"), ("200000", "20 万"), ("500000", "50 万"))
@@ -598,6 +599,12 @@ class SettingsPage(Page):
         words.pack(side="left")
         look.label(words, "随声", 19, bold=True).pack(anchor="w")
         look.label(words, f"版本 {VERSION}，基于开源项目 MiniSkydive（Apache-2.0）", 12, "faint").pack(anchor="w")
+        panel = self.section("更新")
+        self._news = look.frame(panel)
+        self._news.pack(fill="x")
+        self.news_changed()
+        more = "打开随声时查一次，之后每 6 小时查一次。只到 GitHub 上看版本号，不发送你的任何内容" if s.use != "local" else "现在选的是“只用本地”，所以不会自动查。可以点上面的按钮自己查"
+        look.switch(self.row(panel, "有新版时告诉我", more, room=440), s.look_for_updates, lambda v: self.put(look_for_updates=v)).pack()
         panel = self.section("外观")
         look.segmented(self.row(panel, "颜色"), [("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色")], s.theme, lambda v: self.put(theme=v)).pack()
         panel = self.section("这台电脑")
@@ -608,6 +615,33 @@ class SettingsPage(Page):
         if NOTICE.is_file():
             look.button(self.row(panel, "开源许可", "随声用到的开源项目"), "查看", lambda: _reveal(str(NOTICE))).pack()
         look.button(self.row(panel, "清空历史", "任务历史和“看看发了什么”"), "清空", lambda: self.engine.call(self.engine.clear_history), "danger").pack()
+
+
+    def news_changed(self) -> None:
+        """The line about new versions, also while the page is open."""
+        if self.tab != "about" or not self._news.winfo_exists():
+            return
+        look, sp, e, n = self.look, self.look.sp, self.engine, self.engine.news
+        lk.clear(self._news)
+        row = look.frame(self._news)
+        row.pack(fill="x", pady=sp(9))
+        side = look.frame(row)
+        side.pack(side="right", padx=(sp(12), 0))
+        text = look.frame(row)
+        text.pack(side="left", fill="x", anchor="w")
+        title, more, color = {
+            "looking": ("正在查…", "", "faint"), "latest": ("已经是最新版", "", "faint"), "found": (f"有新版 {n.version}", n.text or "；".join(x.rstrip("。") for x in n.lines), "faint"),
+            "loading": (f"正在下载 {n.version}", "进度在悬浮条上面的卡片里", "faint"), "waiting": (f"{n.version} 下载好了", "做完现在的事就更新", "faint"),
+            "ready": (f"正在安装 {n.version}", "", "faint"), "installing": (f"正在安装 {n.version}", "", "faint"), "failed": ("没有更新成" if n.version else "没有查到", n.text, "amber")}.get(n.kind, ("新版本", "", "faint"))
+        look.label(text, title, 14).pack(anchor="w")
+        if more:
+            look.label(text, more, 12, color, width=sp(400)).pack(anchor="w", pady=(sp(2), 0))
+        if n.version and e.updater.root is None:
+            look.button(side, "打开下载页面", lambda: webbrowser.open(PAGE)).pack()
+        elif n.kind in ("found", "failed") and n.version:
+            look.button(side, "更新" if n.kind == "found" else "再试一次", lambda: e.call(e.update_now), "primary").pack()
+        elif n.kind in ("idle", "latest", "failed"):
+            look.button(side, "检查更新", lambda: e.call(e.update_look, True)).pack()
 
 
 class HistoryPage(Page):

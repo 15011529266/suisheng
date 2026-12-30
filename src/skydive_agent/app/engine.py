@@ -25,6 +25,7 @@ The window side calls `submit`, `answer`, `apply` … from its own thread and re
     draft    Script, goal               a routine to look at, name and save
     kept     ts                         this finished task can be saved as a routine
     speaking bool
+    update   News                       a new version: found, being downloaded, ready to be put in place, or not
     step_aside                          SuiSheng's own window covers the place to click: hide it for a moment
 """
 from __future__ import annotations
@@ -72,6 +73,7 @@ from ..workflows.trail import tidy as tidy_steps
 from .hotkey import Hotkey
 from .settings import HOTKEYS, MODES, Settings, Store
 from .speaker import Speaker
+from .update import EVERY_S, FIRST_LOOK_S, News, Release, UpdateError, Updater
 from .voice import Listener, MicError, Microphone
 
 HOLD_S = 0.35  # a key held longer than this is "hold to talk"
@@ -92,6 +94,7 @@ _RECORD = re.compile(r"^(?:开始)?录制(?:一个|一段)?(?:示范|流程|操�
 _RECORDED = re.compile(r"^(?:完成|好了|录好了?|录完了?|做完了?|我做完了|(?:停止|结束|完成)(?:录制|示范)|finish(?:ed)?|done)$", re.I)
 _NOT_RECORDED = re.compile(r"^(?:取消|算了|不录了|别录了|取消(?:录制|示范)|cancel)$", re.I)
 _KEEP = re.compile(r"^(?:把)?(?:刚才|刚刚|上一?个|上次|这个|这次)?(?:的)?(?:任务|操作|步骤|这些)?(?:保存|存|记)(?:成|为|下来作为)(?:一个)?(?:流程|剧本|捷径)$")
+_UPDATE = re.compile(r"^(?:请|帮我)?(?:(?P<only_look>检查|看)(?:一下|看|下)?随声(?:的|有没有)?(?:更新|新版本?|升级)|(?:把)?随声(?:自己)?(?:更新|升级)(?:一下|到最新(?:版本?)?)?|(?:更新|升级)(?:一下)?随声(?:到最新(?:版本?)?)?)(?:吧|了吗|吗)?$")
 TRAILS = 20  # that many finished tasks can still be saved as a routine
 _HUSH = re.compile(r"^(?:别念了|不要念了|别读了|不用念了|闭嘴|安静(?:一下|点)?|别说话了?|stop talking|be quiet)$", re.I)
 _DEAF = re.compile(r"^(?:关(?:闭|掉)?麦克风|别听了|不用听了|停止听|stop listening)$", re.I)
@@ -171,6 +174,11 @@ class Engine(PilotUI):
         self._jobs: set[asyncio.Task[Any]] = set()
         self._recognizer: Any = None
         self._told_at = -100.0
+        self.updater = Updater(self.store.folder / "update")
+        self.news = News()
+        self._release: Release | None = None
+        self._setup_file = Path()
+        self._update_job: asyncio.Task[Any] | None = None
         self.recorder: Recorder | None = None
         self.trails: dict[float, list[Trace]] = {}  # of the last tasks, by their time in the history; never written to disk
 
@@ -229,6 +237,7 @@ class Engine(PilotUI):
         self.skills.warm_up()
         self.skills.outside.use(s.outside, offline=s.use == "local")
         self._later(self._warm_up())
+        self._later(self._watch_updates())
 
     def _make_listener(self, parts: Parts) -> Listener:
         score, forget = parts.score, parts.forget
@@ -537,6 +546,8 @@ class Engine(PilotUI):
             await self.record_start()
         elif _KEEP.match(s):
             self.flow_from_task()
+        elif m := _UPDATE.match(s):
+            self.update_look(asked=True, go=not m["only_look"])
         else:
             return False
         return True
@@ -655,6 +666,101 @@ class Engine(PilotUI):
             for k, v in (data.get("times") or {}).items():
                 e.ms[k] = e.ms.get(k, 0) + v
         self.emit("metrics", data)
+
+    # ================================================================== a new version
+    async def _watch_updates(self) -> None:
+        if self.updater.root is None:
+            return  # started from the source code
+        await asyncio.sleep(FIRST_LOOK_S)  # the first moments belong to the user
+        await asyncio.to_thread(self.updater.tidy)
+        while True:
+            if self.settings.look_for_updates and self.settings.use != "local" and self.news.kind in ("idle", "latest", "failed"):
+                self.update_look()
+            await asyncio.sleep(EVERY_S)
+
+    def _tell(self, kind: str, **kw: Any) -> None:
+        r = self._release
+        about = {"version": r.version, "lines": r.news, "size": r.fitting(self.updater.runtime).size} if r else {}
+        self.news = News(kind, **{**about, **kw})
+        self.emit("update", self.news)
+
+    def update_look(self, asked: bool = False, go: bool = False) -> None:
+        """Is there a new version? The answer comes as an event. `go`: and if so, take it."""
+        if self._update_job is None or self._update_job.done():
+            self._update_job = self._later(self._look(asked, go))
+
+    async def _look(self, asked: bool, go: bool = False) -> None:
+        if asked:
+            self._tell("looking", asked=True)
+        try:
+            self._release = await self.updater.look() or self._release
+        except UpdateError as exc:
+            self._tell("found" if self._release else "failed", text=str(exc), asked=asked)
+            return
+        except Exception as exc:  # noqa: BLE001 - an update is never worth an accident
+            print(f"[Update] {type(exc).__name__}: {exc}", flush=True)
+            self._tell("failed", text="查新版时出错了。过一会儿再试", asked=asked)
+            return
+        if go and self._release is not None and self.updater.root is not None:
+            await self._load(self._release)
+        else:
+            self._tell("found" if self._release else "latest", asked=asked)
+
+    def update_later(self) -> None:
+        """Not now. The menu and the settings still offer it, but no card does."""
+        if self._release is not None:
+            self.remember("update_later", self._release.version)
+
+    def update_now(self) -> None:
+        if self.updater.root is None:
+            self._tell("failed", text="这一份随声是从源码运行的，不能自己更新", asked=True)
+        elif self._release is not None and (self._update_job is None or self._update_job.done()):
+            self._update_job = self._later(self._load(self._release))
+
+    def update_cancel(self) -> None:
+        """What has been downloaded stays for the next time."""
+        if self.news.kind in ("loading", "waiting", "ready") and self._update_job is not None:
+            self._update_job.cancel()
+            self._tell("found")
+
+    async def _load(self, release: Release) -> None:
+        shown = 0.0
+
+        def progress(done: int, _size: int) -> None:
+            nonlocal shown
+            if (now := time.monotonic()) - shown >= 0.15:
+                shown = now
+                self._tell("loading", done=done)
+
+        self._tell("loading")
+        try:
+            setup = await self.updater.fetch(release, progress)
+            while self.pilot.busy or self.pilot.dictating or self.recorder is not None or self._cards:
+                if self.news.kind != "waiting":
+                    self._tell("waiting")
+                await asyncio.sleep(0.3)
+            self._setup_file = setup
+            self._tell("ready")
+        except UpdateError as exc:
+            self._tell("failed", text=str(exc), asked=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Update] {type(exc).__name__}: {exc}", flush=True)
+            self._tell("failed", text=f"没有更新成：{getattr(exc, 'strerror', None) or type(exc).__name__}。现在的版本没有动，可以接着用", asked=True)
+
+    def update_install(self) -> None:
+        """Nothing is open any more that would be lost."""
+        if self.news.kind == "ready" and self._release is not None and (self._update_job is None or self._update_job.done()):
+            self._tell("installing")
+            self._update_job = self._later(self._install(self._release, self._setup_file))
+
+    async def _install(self, release: Release, setup: Path) -> None:
+        try:
+            installer = await asyncio.to_thread(self.updater.install, setup, release)
+            while installer.poll() is None:  # it closes this program, usually long before this ends
+                await asyncio.sleep(0.5)
+            self._tell("failed", text="没有装上，现在的版本没有动，可以接着用。可以再试一次，或者用浏览器下载安装包", asked=True)
+        except UpdateError as exc:
+            self._tell("failed", text=str(exc), asked=True)
 
     def remember(self, key: str, value: Any) -> None:
         setattr(self.settings, key, value)
