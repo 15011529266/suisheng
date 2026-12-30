@@ -4,7 +4,7 @@ name: CI
 # A tag such as v0.1.0: the same, with a smaller installer, which ends up under Releases.
 on:
   push:
-    branches: [main]
+    branches: [main, suisheng]
     tags: ["v*"]
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
