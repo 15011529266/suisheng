@@ -101,6 +101,7 @@ class Real:
         return self.desk.act(ActionCommand(verb, args, verb))
 
     def close(self) -> None:
+        self.desk.monitor.stop()
         self.desk.end_task()
 
 

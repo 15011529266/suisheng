@@ -33,7 +33,11 @@ public class TestForm : Form
         if (c is ButtonBase) { c.Text = name; c.Click += delegate { Log("click", name, ""); }; }
         if (c is TextBox)
         {
-            c.TextChanged += delegate { File.WriteAllText(path + "." + name + ".txt", c.Text, new UTF8Encoding(false)); };
+            // Written when the window has time for it, as other programs do: a file for every letter would be the slowest part of the test.
+            bool news = false; Timer pen = new Timer(); pen.Interval = 15;
+            pen.Tick += delegate { if (news) { news = false; File.WriteAllText(path + "." + name + ".txt", c.Text, new UTF8Encoding(false)); } };
+            c.TextChanged += delegate { news = true; };
+            pen.Start();
             c.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Return) Log("enter", name, ""); };
         }
         Controls.Add(c);

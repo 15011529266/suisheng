@@ -26,7 +26,7 @@ from .background import Background
 from .clipboard import ClipboardLoan
 from .fast_text import PartialSend, TextStream, TextWriter, same_text, target_kind, verify_insert
 from .focus_guard import FocusGuard, FocusLost
-from .locator import Control, Locator, Scan, readable
+from .locator import VALUE_LIMIT, Control, Locator, Scan, readable
 from .marks import Camera, Mark, Shot, choose, dense_area, find_by_name, grow, merge, similarity
 from .ocr import Reader, TextLine
 from .screen_feed import Pixels, Rect, Settle, area, changed_blocks, clip, luma, wait_settled
@@ -837,9 +837,9 @@ class Desk:
         in_front = self.api.foreground_hwnd() == self.target
         if c is not None and c.editable and not c.password:
             if verb == "fill" and "value" in c.can:
-                return _Typing(verb, "value", c, before=c.value)
+                return _Typing(verb, "value", c, before=self._value(c))
             if not in_front and verb == "type" and self.background.append_text(c, ""):
-                return _Typing(verb, "message", c, before=c.value)
+                return _Typing(verb, "message", c, before=self._value(c))
         self._to_front()
         if c is not None and where.point is not None and not (c.focused and self._is_focused(c)):
             if not (c.editable and self.background.focus(c) and self._is_focused(c)):
@@ -848,7 +848,7 @@ class Desk:
             self.typed = ""
         focus = self.locator.focused() or c
         kind = target_kind(w.exe, w.cls, password=bool(focus and focus.password))
-        before = focus.value if focus is not None and ("value" in focus.can or focus.value) else None
+        before = self._value(focus) if focus is not None and ("value" in focus.can or focus.value) else None
         if verb == "fill":
             self.guard.check_keys(control=True)
             self.hands.send(chord_events([VK_CONTROL, 0x41]))
@@ -958,16 +958,24 @@ class Desk:
         c = t.control
         if c is None or c.password or c.ref is None or not ("value" in c.can or c.value):
             return "unknown"
-        verdict = "unknown"
-        for _ in range(8):  # programs need a moment to take the keys
+        verdict, seen, still = "unknown", None, 0
+        end = self._clock() + 2.0 + len(t.text) / 250
+        while still < 8 and self._clock() < end:  # programs need a moment to take the keys, slow ones a long one
             now = self.locator.refresh(c)
-            if now is None:
+            value = self._value(now) if now is not None else None
+            if value is None:
                 return "unknown"
-            verdict = ("ok" if same_text(t.text, now.value) else "mismatch") if t.verb == "fill" else verify_insert(t.before, now.value, t.text)
+            verdict = ("ok" if same_text(t.text, value) else "mismatch") if t.verb == "fill" else verify_insert(t.before, value, t.text)
             if verdict == "ok":
                 return "ok"
+            still = still + 1 if value == seen else 0
+            seen = value
             self._sleep(0.02)
         return verdict
+
+    def _value(self, c: Control) -> str | None:
+        """All that is in a text box. None when only a part of it can be read."""
+        return c.value if len(c.value) < VALUE_LIMIT else self.locator.text(c)
 
     def _is_auto_format(self, t: _Typing) -> bool:
         """The program changed quotes, blanks or capitals by itself: leave that alone."""

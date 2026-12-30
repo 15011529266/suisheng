@@ -10,6 +10,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
@@ -47,6 +48,9 @@ _CHROME_NAMES = re.compile(r"^(?:最小化|最大化|还原|向下还原|关闭|
 _BROWSER_EXES = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "360se.exe", "360chrome.exe", "360chromex.exe", "qqbrowser.exe"}
 
 
+VALUE_LIMIT = 2000  # of a longer text only the beginning is kept; `Locator.text` reads all of it
+
+
 @dataclass(frozen=True)
 class Control:
     type: str
@@ -65,6 +69,7 @@ class Control:
     hwnd: int = 0
     src: str = "uia"  # uia | ocr
     words: tuple[tuple[str, Rect], ...] = ()
+    readonly: bool = False
     ref: Any = field(default=None, compare=False, repr=False)
 
     @property
@@ -82,7 +87,7 @@ class Control:
 
     @property
     def editable(self) -> bool:
-        return self.type in ("edit", "document", "combobox", "spinner")
+        return self.type in ("edit", "document", "combobox", "spinner") and not (self.readonly and self.type == "edit")
 
 
 @dataclass(frozen=True)
@@ -151,11 +156,16 @@ class Worker:
                 self._busy_since = None
 
     def _try(self) -> Any:
-        try:
-            return self._setup()
-        except Exception as exc:  # noqa: BLE001 - the calls that need it get the reason
-            print(f"[SuiSheng] {self._name} did not start: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
-            return exc
+        for again in (True, False):
+            try:
+                return self._setup()
+            except Exception as exc:  # noqa: BLE001 - the calls that need it get the reason
+                where = " < ".join(f"{f.name}:{f.lineno}" for f in reversed(traceback.extract_tb(exc.__traceback__)[-4:]))
+                print(f"[SuiSheng] {self._name} did not start: {type(exc).__name__}: {str(exc)[:200]} ({where})", flush=True)
+                if not again:
+                    return exc
+                time.sleep(0.05)
+        return None
 
     def submit(self, job: Callable[[Any], T]) -> Future[T]:
         with self._lock:
@@ -182,15 +192,18 @@ class _Uia:
     PROPS = (P_RECT, P_TYPE, P_NAME, P_FOCUS, P_ENABLED, P_AID, P_CLASS, P_PASSWORD, P_HWND, P_HAS_EXPAND, P_HAS_INVOKE, P_HAS_SCROLL,
              P_HAS_SELECT, P_HAS_TEXT, P_HAS_TOGGLE, P_HAS_VALUE, P_VALUE, P_READONLY, P_EXPAND_STATE, P_SELECTED, P_TOGGLE_STATE, P_FOCUSABLE)
 
-    _writing = threading.Lock()
+    _first = threading.Lock()
 
     def __init__(self) -> None:
         com.join()
+        with self._first:  # two threads that start this at the same moment disturb each other
+            self._open()
+
+    def _open(self) -> None:
         import comtypes
         import comtypes.client
 
-        with self._writing:  # the first time this writes a file, which the other thread must not read half finished
-            self.mod = comtypes.client.GetModule("UIAutomationCore.dll")
+        self.mod = comtypes.client.GetModule("UIAutomationCore.dll")  # writes a file the first time
         try:
             self.uia = comtypes.CoCreateInstance(self.mod.CUIAutomation8._reg_clsid_, self.mod.IUIAutomation2, comtypes.CLSCTX_INPROC_SERVER)
             self.uia.AutoSetFocus = False  # looking at a control must never move the focus
@@ -228,14 +241,14 @@ class _Uia:
                                        (P_HAS_EXPAND, "expand"), (P_HAS_SCROLL, "scroll"), (P_HAS_TEXT, "text")) if get(p) is True)
         password = get(P_PASSWORD) is True
         readonly = "value" in can and get(P_READONLY) is True
-        value = "" if password or "value" not in can else str(get(P_VALUE, ""))[:2000]
+        value = "" if password or "value" not in can else str(get(P_VALUE, ""))[:VALUE_LIMIT]
         if readonly:
             can -= {"value"}
         toggle, expand = get(P_TOGGLE_STATE) if "toggle" in can else None, get(P_EXPAND_STATE) if "expand" in can else None
         return Control(
             type=kind, name=(el.CachedName or "").strip()[:200], rect=rect, value=value, enabled=bool(el.CachedIsEnabled), focused=bool(el.CachedHasKeyboardFocus),
             password=password, selected="select" in can and get(P_SELECTED) is True, checked=None if toggle is None else toggle == 1,
-            expanded=None if expand in (None, 3) else expand in (1, 2), can=can, aid=str(get(P_AID, "")), cls=str(get(P_CLASS, "")), hwnd=int(get(P_HWND, 0) or 0), ref=el,
+            expanded=None if expand in (None, 3) else expand in (1, 2), can=can, aid=str(get(P_AID, "")), cls=str(get(P_CLASS, "")), hwnd=int(get(P_HWND, 0) or 0), readonly=readonly, ref=el,
         )
 
     def scan(self, hwnd: int, exe: str = "") -> Scan:

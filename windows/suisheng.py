@@ -421,6 +421,17 @@ class App:
             self.quit()
 
 
+def window() -> tk.Tk:
+    """The first window. Now and then Windows keeps a file of the library back for a moment, right after an installation above all."""
+    for _ in range(4):
+        try:
+            return tk.Tk()
+        except tk.TclError as exc:
+            print(f"[SuiSheng] No window yet: {str(exc)[:200]}", flush=True)
+            time.sleep(0.3)
+    return tk.Tk()
+
+
 def main() -> int:
     """Exit codes: 0 closed by the user, TROUBLE after an error (the launcher then opens the program once more)."""
     try:
@@ -444,7 +455,7 @@ def _main() -> int:
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SuiSheng")
     os.chdir(store.folder if store.folder.is_dir() else HERE)
-    root = tk.Tk()
+    root = window()
     root.withdraw()
     root.title("随声")
     app = App(root, once=once)

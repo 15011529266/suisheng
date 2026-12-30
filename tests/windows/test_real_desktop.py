@@ -298,6 +298,7 @@ def test_hands_on_the_mouse_stop_the_program(real, form):
     r, f = real(), form()
     taken = []
     r.desk.monitor.on_takeover = taken.append
+    r.desk.monitor.start()
     r.on(f)
     r.desk.monitor.arm()
     x, y = 400, 300
@@ -407,7 +408,14 @@ def test_the_voice_of_windows():
     voices = s.voices()
     note(f"系统语音：{voices}")
     if voices:
-        s.start("One two three", "", 1.0)
+        import pywintypes
+
+        try:
+            s.start("One two three", "", 1.0)
+        except pywintypes.com_error as exc:
+            if exc.excepinfo and exc.excepinfo[5] & 0xFFFFFFFF == 0x8004503A:
+                pytest.skip("this computer has nothing to play a sound with")
+            raise
         until(lambda: s.busy(), 3)
         s.stop()
         until(lambda: not s.busy(), 3)
@@ -450,7 +458,7 @@ def test_pictures_of_real_programs(real):
         except OSError as exc:
             note(f"{name}：{exc}")
             continue
-        note(f"{name}：{len(obs.marks)} 个编号，能读控件 {obs.readable}")
+        note(f"{name}：{len(obs.marks)} 个编号，能读控件 {obs.readable}：{[f'{m.control.zh_type} {m.name}' for m in obs.marks]}")
         if obs.shots:
             (OUT / f"{name}.jpg").write_bytes(obs.shots[0].jpeg)
         r.api.close(w.hwnd)

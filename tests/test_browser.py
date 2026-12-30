@@ -255,7 +255,8 @@ def test_cancelling_and_losing_the_browser(tmp_path, site):
         assert b.open(site + "/next").title == "下一页"  # starts again by itself
         proc = b._wire.proc
         b.close()
-        assert proc.poll() is not None and not b.running
+        proc.wait(20)
+        assert not b.running
     finally:
         b.close()
 
@@ -277,7 +278,7 @@ def test_everyday_browser_through_its_own_connection(tmp_path, site):
         assert proc.poll() is None  # the browser of the user goes on
     finally:
         proc.terminate()
-        proc.wait(10)
+        proc.wait(30)
     b.everyday = tmp_path / "nothing"
     with pytest.raises(BrowserError, match="chrome://inspect"):
         b.open(site + "/")

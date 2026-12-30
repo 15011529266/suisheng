@@ -194,6 +194,27 @@ def test_type_streams_and_is_checked():
     assert res.ok and res.verify in ("ok", "unknown") and k.control("正文").text == "今天完成了 3 项：A、B 和 C。" and k.desk.typed == "今天完成了 3 项：A、B 和 C。"
 
 
+def test_a_slow_program_is_waited_for_and_nothing_is_written_twice():
+    k = Kit(form())
+    box = k.control("正文")
+    box.slow, box.patterns = 3, {"value", "text"}
+    k.see()
+    text = "窗口正忙，字一个一个地出来。" * 12
+    res = k.do("type", "正文", text=text)
+    assert res.ok and res.verify == "ok" and box.text == text
+    assert sum(getattr(key, "unit", 0) > 0 and not key.up for call in k.d.calls for key in call) == len(text)
+
+
+@pytest.mark.parametrize("before, text", [("", "很长的文章。" * 900), ("原来就有的内容。" * 600, "再加一句。")])
+def test_long_texts_are_compared_to_the_end(before, text):
+    k = Kit(form())
+    box = k.control("正文")
+    box.text, box.patterns = before, {"value", "text"}
+    k.see()
+    res = k.do("type", "正文", text=text)
+    assert res.ok and res.verify == "ok" and box.text == before + text, (res, len(box.text))
+
+
 def test_fill_works_while_the_user_types_elsewhere():
     k = Kit(form(), notepad())
     k.see()

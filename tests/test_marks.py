@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import random
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -29,6 +30,22 @@ def test_limit_keeps_the_useful_ones():
     cells = [Control("cell", f"格{i}", (110 + i % 20 * 45, 200 + i // 20 * 20, 150 + i % 20 * 45, 218 + i // 20 * 20)) for i in range(400)]
     marks = choose([*cells, btn("保存", 900, 800), btn("搜索", 200, 100, kind="edit")], WIN)
     assert len(marks) == 80 and {"保存", "搜索"} <= {m.name for m in marks} and [m.id for m in marks] == list(range(1, 81))
+
+
+def test_columns_of_a_file_list_do_not_use_up_the_numbers():
+    """The Explorer of Windows 11: every file is an entry with four boxes in it that can only be read."""
+    files = []
+    for i in range(24):
+        y = 170 + i * 28
+        files.append(Control("listitem", f"文件夹{i}", (270, y, 860, y + 28), can=frozenset({"invoke", "select"})))
+        files += [Control("edit", n, (x, y + 2, x + w, y + 26), value=v, readonly=True) for n, v, x, w in (("名称", f"文件夹{i}", 295, 230), ("修改日期", "2026/12/30", 530, 140), ("类型", "文件夹", 675, 118), ("大小", " ", 795, 60))]
+    tools = [btn(n, 110 + i * 90, 100) for i, n in enumerate(("新建", "剪切", "复制", "粘贴", "排序", "查看"))]
+    places = [Control("treeitem", n, (110, 200 + i * 32, 240, 228 + i * 32), can=frozenset({"select"})) for i, n in enumerate(("主文件夹", "桌面", "下载", "文档", "图片"))]
+    alone = Control("edit", "版本号", (900, 700, 1000, 724), value="1.0", readonly=True)
+    marks = choose([*files, *tools, *places, alone], WIN)
+    names = [m.name for m in marks]
+    assert len(names) == 24 + 6 + 5 + 1 and not {"名称", "修改日期", "类型", "大小"} & set(names) and not alone.editable
+    assert choose([replace(files[1], readonly=False, can=frozenset({"value"})), files[0]], WIN)[1].control.editable  # being renamed
 
 
 def test_window_buttons_do_not_make_a_window_readable():

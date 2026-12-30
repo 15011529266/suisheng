@@ -109,6 +109,9 @@ def merge(controls: Iterable[Control], lines: Iterable[TextLine], window: Rect) 
 
 def choose(items: Sequence[Control], window: Rect, *, limit: int = MAX_MARKS, first: int = 1) -> list[Mark]:
     """Drop duplicates, keep the most useful ones, number them in reading order."""
+    # The columns of a file list: they can only be read, and a click on the entry itself does the same.
+    entries = [c for c in items if c.type in ("listitem", "treeitem", "cell")]
+    items = [c for c in items if not (c.type == "edit" and c.readonly and any(area(e.rect) >= area(c.rect) and _overlap(e.rect, c.rect) > 0.85 for e in entries))]
     ranked = sorted(items, key=lambda c: (_rank(c, window), is_window_button(c, window)))
     kept: list[Control] = []
     cells: dict[tuple[int, int], list[Control]] = {}

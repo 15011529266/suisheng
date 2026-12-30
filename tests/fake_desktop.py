@@ -37,6 +37,8 @@ class Control:
     readable: bool = True  # the program reports the content of the box
     accessible: bool = True  # the program tells UI Automation about this control at all
     accepts_value: bool = True
+    slow: int = 0  # letters that appear between two looks, 0: all at once
+    shown: int = 0
     checked: bool = False
     chosen: bool = False
     open: bool = False
@@ -510,7 +512,7 @@ class FakeUia:
     def _control(self, w: Window, c: Control) -> uia.Control:
         can = frozenset(c.patterns)
         return uia.Control(
-            _KINDS.get(c.kind, c.kind), c.name, c.rect, value="" if c.password or not c.readable or c.kind != "edit" else c.text, enabled=c.enabled,
+            _KINDS.get(c.kind, c.kind), c.name, c.rect, value="" if c.password or not c.readable or c.kind != "edit" else self._told(c)[: uia.VALUE_LIMIT], enabled=c.enabled,
             focused=w.focus is c and self.d.front() is w, password=c.password, selected=c.chosen, checked=c.checked if c.kind == "check" else None,
             expanded=c.open if "expand" in can else None, can=can, hwnd=w.hwnd * 100 + w.controls.index(c) + 1, cls=c.cls, aid=c.aid, ref=FakeElement(self.d, w, c))
 
@@ -534,7 +536,14 @@ class FakeUia:
         return el.c.path
 
     def text(self, el: FakeElement) -> str | None:
-        return el.c.text if el.w in self.d.stack and el.c.readable and el.c.kind == "edit" else None
+        return self._told(el.c) if el.w in self.d.stack and el.c.readable and el.c.kind == "edit" else None
+
+    def _told(self, c: Control) -> str:
+        """What the program shows so far. A slow one takes its keys one by one, a few between two looks."""
+        if c.slow:
+            c.shown = min(len(c.text), c.shown + c.slow)
+            return c.text[: c.shown]
+        return c.text
 
     def refresh(self, el: FakeElement) -> uia.Control | None:
         return self._control(el.w, el.c) if el.w in self.d.stack and el.c in el.w.controls else None

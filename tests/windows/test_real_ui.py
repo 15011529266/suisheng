@@ -38,7 +38,7 @@ class Stage:
 
     def __init__(self, folder: Path, monkeypatch) -> None:
         build(folder)
-        self.root = tk.Tk()
+        self.root = suisheng.window()
         self.root.withdraw()
         s = Settings()
         s.theme = "light"

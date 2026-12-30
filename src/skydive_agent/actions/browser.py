@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -104,6 +104,8 @@ class Pipe:
             self.proc.wait(4)
         except subprocess.TimeoutExpired:
             self.proc.terminate()
+            with suppress(subprocess.TimeoutExpired):
+                self.proc.wait(4)
 
 
 class Socket:
