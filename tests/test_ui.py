@@ -29,14 +29,11 @@ from skydive_agent.llm.check import Report  # noqa: E402
 from skydive_agent.llm.errors import ModelError  # noqa: E402
 from skydive_agent.safety.privacy import Sent  # noqa: E402
 
-_ROOTS = []  # a Tk interpreter must not be thrown away by another thread
-
 
 @pytest.fixture(scope="module")
 def root():
-    r = tk.Tk()
+    r = suisheng.window()
     r.withdraw()
-    _ROOTS.append(r)
     yield r
     r.destroy()
 
@@ -383,6 +380,24 @@ def test_an_old_windows_takes_our_windows_off_the_screen_for_each_picture(ui):
     assert all(w.winfo_viewable() for w in ours)
     u.app.on_step("点了", "ok", (10, 10, 60, 30))
     assert not u.app.canvas._flashes, "a flash would look like a change on the screen"
+
+
+def test_a_file_that_windows_holds_back_for_a_moment_does_not_stop_the_start(monkeypatch):
+    tries, made = [], object()
+
+    def start():
+        tries.append(1)
+        if len(tries) < 4:
+            raise tk.TclError('invalid command name "tcl_findLibrary"')
+        return made
+
+    monkeypatch.setattr(suisheng.tk, "Tk", start)
+    monkeypatch.setattr(suisheng, "_ROOTS", [])
+    monkeypatch.setattr(suisheng.time, "sleep", lambda s: None)
+    assert suisheng.window() is made and len(tries) == 4
+    monkeypatch.setattr(suisheng.tk, "Tk", lambda: (_ for _ in ()).throw(tk.TclError("no display")))
+    with pytest.raises(tk.TclError):
+        suisheng.window()
 
 
 # ------------------------------------------------------------------ settings, history, what was sent
