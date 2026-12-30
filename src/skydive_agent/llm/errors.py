@@ -16,6 +16,11 @@ class ModelError(RuntimeError):
 
 # (what the provider wrote, what to tell the user, worth another try)
 _SAYS: tuple[tuple[str, str, bool], ...] = (
+    (r"sharing_usage_limit", "ChatGPT 套餐这段时间的用量用完了。过一会儿再试，或者到 ChatGPT 的设置里看看还剩多少", False),
+    (r"sharing(_v2)?_user_not_eligible", "这个 ChatGPT 账号的套餐不能用在别的软件里，请换一个账号或换一家模型", False),
+    (r"sharing(_v2)?_(usage|user)_unavailable", "ChatGPT 暂时查不到你的套餐，请稍后再试", True),
+    (r"sharing(_v2)?_(invalid_user|client_not_enabled)|scope_not_authorized|invalid_authorization_context", "ChatGPT 没有认可这次登录，请到设置里退出后重新登录", False),
+    (r"sharing(_v2)?_(route|unsupported)", "用 ChatGPT 套餐时不支持这个请求，请换一个模型", False),
     (r"arrearage|overdue|insufficient[_ -]?(balance|quota|credit|funds)|exceeded_current_quota|good standing|credit balance|spend(ing)?[_ ]limit|billing|余额|欠费",
      "{vendor} 的账户余额不足或到了额度上限，请充值后再试", False),
     (r"model_?not_?open|not activated|not been activated|activate the model|未开通", "{vendor} 的模型 {model} 还没有开通，请先到它的控制台开通", False),

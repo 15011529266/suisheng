@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any, Callable
+from urllib.parse import parse_qsl
 
 
 class Call:
     def __init__(self, method: str, path: str, headers: dict[str, str], raw: bytes, connection: int) -> None:
         self.method, self.path, self.headers, self.connection = method, path, headers, connection
-        self.body: dict[str, Any] = json.loads(raw) if raw else {}
+        form = headers.get("content-type", "").startswith("application/x-www-form-urlencoded")
+        self.body: dict[str, Any] = dict(parse_qsl(raw.decode())) if form else json.loads(raw) if raw else {}
 
 
 class Server:
@@ -93,6 +95,17 @@ def chat(*texts: str, usage: dict[str, Any] | None = None, finish: str = "stop",
 
 def _sse(data: dict[str, Any], event: str = "") -> str:
     return (f"event: {event}\n" if event else "") + f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def responses(*texts: str, end: str = "response.completed", why: str = "", error: str = "", pause: float = 0.0) -> list[Any]:
+    """The Responses API of OpenAI."""
+    out: list[Any] = [_sse({"type": "response.created", "response": {"id": "r"}}, "response.created")]
+    for t in texts:
+        out += [_sse({"type": "response.output_text.delta", "delta": t}, "response.output_text.delta"), pause]
+    if error:
+        return [*out, _sse({"type": "response.failed", "response": {"error": {"code": error, "message": "no"}}}, "response.failed")]
+    usage = {"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 800}, "output_tokens": 20}
+    return [*out, _sse({"type": end, "response": {"id": "r", "usage": usage, "incomplete_details": {"reason": why} if why else None}}, end)]
 
 
 def claude(*texts: str, stop: str = "end_turn", read: int = 0, wrote: int = 0, error: str = "") -> list[Any]:

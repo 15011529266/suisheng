@@ -28,7 +28,7 @@ from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
 
 VERSION = "0.1.0"
 TABS = (("model", "模型"), ("voice", "语音"), ("work", "操作"), ("privacy", "隐私"), ("about", "关于"))
-SHORT = {"qwen": "通义千问", "doubao": "豆包", "deepseek": "DeepSeek", "kimi": "Kimi", "claude": "Claude", "openai": "OpenAI", "ollama": "本地模型", "custom": "其他接口"}
+SHORT = {"qwen": "通义千问", "doubao": "豆包", "deepseek": "DeepSeek", "kimi": "Kimi", "claude": "Claude", "chatgpt": "ChatGPT", "openai": "OpenAI", "ollama": "本地模型", "custom": "其他接口"}
 LIMITS = (("0", "不限"), ("50000", "5 万"), ("100000", "10 万"), ("200000", "20 万"), ("500000", "50 万"))
 NOTICE = next((p for p in (Path(__file__).resolve().parent.parent / n for n in ("NOTICE.txt", "NOTICE")) if p.is_file()), Path("NOTICE"))
 OLLAMA_PAGE = "https://ollama.com/download/windows"
@@ -78,6 +78,7 @@ class SettingsPage(Page):
         self.engine, self.s, self._open, self._kept_out, self._restart = engine, deepcopy(engine.settings), on_open, kept_out, restart
         self.tab = tab
         self._pull: Future[Any] | None = None
+        self._said: tk.Label | None = None
         self.nav = look.frame(self.win, width=look.sp(150))
         self.nav.pack(side="left", fill="y")
         self.nav.pack_propagate(False)
@@ -154,7 +155,7 @@ class SettingsPage(Page):
         for i, v in enumerate(VENDORS):
             look.button(grid, SHORT.get(v, VENDORS[v].short), lambda v=v: self._vendor(v), "chosen" if v == s.vendor else "plain", width=139, height=38).grid(row=i // 4, column=i % 4, padx=(0, sp(8)), pady=sp(4))
         if s.vendor:
-            (self._ollama if s.vendor == "ollama" else self._online)()
+            {"ollama": self._ollama, "chatgpt": self._chatgpt}.get(s.vendor, self._online)()
             self._team()
         panel = self.section("用量")
         look.dropdown(self.row(panel, "单个任务最多用多少 token", "到了就停下来问你要不要继续"), LIMITS, str(s.token_limit), lambda v: self.put(token_limit=int(v)), width=150).pack()
@@ -206,11 +207,7 @@ class SettingsPage(Page):
             here = c.base_url or v.base_url
             look.dropdown(self.row(panel, "站点", "key 是在哪个站点申请的，就选哪个"), [(url, name) for name, url in v.sites], here, lambda t: change(base_url=t), width=300).pack()
         if v.models:
-            names = list(dict.fromkeys((v.fast, *([v.strong] if v.strong else ()), *v.models)))
-            fast, strong = c.model or v.fast, c.strong or v.strong
-            look.dropdown(self.row(panel, "平时用"), [(m, m) for m in dict.fromkeys((*names, fast))], fast, lambda t: change(model=t, strong=c.strong or v.strong), width=300).pack()
-            if len(names) > 1:
-                look.dropdown(self.row(panel, "卡住时换用", "更聪明，也更贵、更慢"), [(m, m) for m in dict.fromkeys((*names, strong))], strong, lambda t: change(strong=t), width=300).pack()
+            self._choose(panel, v.models)
         else:
             look.entry(self.row(panel, "模型名", "要能看图"), c.model, lambda t: change(model=t), width=300, hint="例如 qwen3-vl-8b").pack()
         if v.id == "custom":
@@ -218,6 +215,53 @@ class SettingsPage(Page):
         if v.note:
             look.label(panel, v.note, 12, "soft", width=sp(560)).pack(anchor="w", pady=(sp(4), sp(8)))
         self._test(panel)
+
+    def _choose(self, panel: tk.Frame, offered: Sequence[str]) -> None:
+        """Which model for every day, which one when that is stuck."""
+        look, v, c = self.look, VENDORS[self.s.vendor], self.s.choice()
+        fast, strong = c.model or v.fast, c.strong or v.strong or c.model or v.fast
+
+        def change(model: str, better: str) -> None:
+            c.model, c.strong = model, better
+            self.send()
+
+        names = [(m, m) for m in dict.fromkeys((*offered, fast, strong))]
+        look.dropdown(self.row(panel, "平时用"), names, fast, lambda t: change(t, c.strong or strong), width=300).pack()
+        if len(names) > 1:
+            look.dropdown(self.row(panel, "卡住时换用", "更聪明，也更贵、更慢"), names, strong, lambda t: change(c.model or fast, t), width=300).pack()
+
+    def _chatgpt(self) -> None:
+        """Signing in happens in the browser; meanwhile this page waits."""
+        look, sp, v, account = self.look, self.look.sp, VENDORS["chatgpt"], self.engine.account
+        panel = self.section(v.title)
+        inside = account.ready
+        place = self.row(panel, "账号", account.login.email or ("已登录" if inside else "") if inside else "会打开浏览器，在 ChatGPT 的网页上登录并同意")
+        note = look.label(panel, "", 13, "red", width=sp(560))
+
+        def finish(_res: Any, exc: BaseException | None) -> None:
+            if place.winfo_exists():
+                self.s = deepcopy(self.engine.settings)
+                self.draw()
+                if exc is not None and self._said is not None and self._said.winfo_exists():
+                    self._said.configure(text=str(exc))
+                    self._said.pack(anchor="w", pady=(0, sp(8)))
+
+        def go() -> None:
+            btn.set_text("等你在浏览器里登录…")
+            btn.enable(False)
+            look.button(place, "取消", lambda: self.engine.call(self.engine.chatgpt_cancel), "link", size=12, height=24).pack(anchor="e")
+            self.later(self.engine.call(self.engine.chatgpt_sign_in), finish)
+
+        self._said = note
+        if not inside:
+            btn = look.button(place, "用 ChatGPT 登录", go, "primary")
+            btn.pack()
+        else:
+            look.button(place, "退出登录", lambda: self.later(self.engine.call(self.engine.chatgpt_sign_out), finish), "plain").pack()
+            self._choose(panel, account.login.models or v.models)
+        look.label(panel, v.note, 12, "soft", width=sp(560)).pack(anchor="w", pady=(sp(4), sp(8)))
+        if inside:
+            self._test(panel)
 
     def _test(self, panel: tk.Frame) -> None:
         """Ask the model to find two things in a picture, and show how it did."""

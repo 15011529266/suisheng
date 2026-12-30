@@ -21,7 +21,7 @@ class Vendor:
     id: str
     title: str  # in the settings
     short: str  # in messages: "可以把画面发给 … 吗"
-    kind: str  # compatible | claude | ollama
+    kind: str  # compatible | claude | chatgpt | ollama
     fast: str = ""
     strong: str = ""  # used when the fast one is stuck
     models: tuple[str, ...] = ()
@@ -67,6 +67,10 @@ VENDORS: dict[str, Vendor] = {v.id: v for v in (
         (("官网", "https://api.anthropic.com"),), "https://platform.claude.com/settings/keys",
         note="Opus 5.6 要求账户允许保留数据 30 天。它拒绝回答时，会由官方自动换备用模型重答"),
     Vendor(
+        # Which models a plan may use is asked after the sign-in; these are the ones to look for first.
+        "chatgpt", "ChatGPT（用会员账号登录）", "ChatGPT", "chatgpt", "gpt-6-luna", "gpt-6.1-terra", ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"),
+        note="用量算在你的 ChatGPT 套餐里。登录在浏览器里完成，随声拿不到你的密码和聊天记录"),
+    Vendor(
         "openai", "OpenAI（API key）", "OpenAI", "compatible", "gpt-6-luna", "gpt-6.1-terra", ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"),
         (("官网", "https://api.openai.com/v1"),), "https://platform.openai.com/api-keys",
         Dialect(({"reasoning_effort": "none"}, {"reasoning_effort": "low"}, {"reasoning_effort": "minimal"}), ({"reasoning_effort": "medium"}, {}), detail="high",
@@ -99,7 +103,7 @@ class ModelSettings:
     def ready(self) -> str:
         """Empty when the settings are complete, otherwise what is missing."""
         v = self.info
-        if v.kind == "ollama":
+        if v.kind in ("ollama", "chatgpt"):
             return ""
         if not (self.base_url or v.base_url):
             return "还没有填接口地址"
@@ -110,8 +114,8 @@ class ModelSettings:
         return ""
 
 
-def create_model(settings: ModelSettings, *, strong: bool = False, shield: Shield | None = None, **test: Any) -> VisionModel:
-    """Build the client for these settings. `strong` picks the model that helps out when the first one is stuck."""
+def create_model(settings: ModelSettings, *, strong: bool = False, shield: Shield | None = None, account: Any = None, **test: Any) -> VisionModel:
+    """Build the client for these settings. `strong` picks the model that helps out when the first one is stuck. `account`: the sign-in for ChatGPT."""
     v = settings.info
     if missing := settings.ready():
         raise ModelError(f"{missing}，请到设置里补上")
@@ -125,6 +129,12 @@ def create_model(settings: ModelSettings, *, strong: bool = False, shield: Shiel
         from .claude import ClaudeModel  # the SDK takes a moment to load
 
         return ClaudeModel(model, key=key, base_url=settings.base_url.strip(), camera=camera, shield=shield, **test)
+    if v.kind == "chatgpt":
+        from .chatgpt import ChatGPTModel
+
+        if account is None or not account.ready:
+            raise ModelError("还没有登录 ChatGPT，请到设置里登录")
+        return ChatGPTModel(model, account, camera=camera, shield=shield, **test)
     if v.kind == "ollama":
         from .ollama import OllamaModel
 

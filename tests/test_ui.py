@@ -1,6 +1,7 @@
 """The bar, the cards, the canvas and the settings, with the real engine behind them on a simulated desktop."""
 from __future__ import annotations
 
+import asyncio
 import gc
 import os
 import sys
@@ -25,6 +26,7 @@ import suisheng  # noqa: E402
 from skydive_agent.agent.pilot import Card  # noqa: E402
 from skydive_agent.app.settings import Settings, VendorChoice  # noqa: E402
 from skydive_agent.llm.check import Report  # noqa: E402
+from skydive_agent.llm.errors import ModelError  # noqa: E402
 from skydive_agent.safety.privacy import Sent  # noqa: E402
 
 _ROOTS = []  # a Tk interpreter must not be thrown away by another thread
@@ -450,6 +452,39 @@ def test_cloud_and_local_can_share_the_work(ui, monkeypatch):
     u.click("只用本地", page.win)
     u.until(lambda: u.prog.engine.settings.use == "local")
     assert u.prog.engine.settings.lead().vendor == "ollama" and "画面都不发到网上" in u.texts(page.win)
+
+
+def test_signing_in_to_chatgpt(ui, monkeypatch):
+    u = ui()
+    e, gate, told = u.prog.engine, threading.Event(), []
+
+    async def sign_in():
+        while not gate.is_set():
+            await asyncio.sleep(0.01)
+        if not told:
+            told.append(1)
+            raise ModelError("等了 10 分钟没有等到登录结果，请再点一次")
+        e.account.login.email, e.account.login.refresh, e.account.login.models = "li@example.com", "r", ["gpt-6-luna", "gpt-6.1-terra"]
+        return "li@example.com"
+
+    async def sign_out():
+        e.account.login.refresh = ""
+
+    monkeypatch.setattr(e, "chatgpt_sign_in", sign_in)
+    monkeypatch.setattr(e, "chatgpt_sign_out", sign_out)
+    u.app.open("settings", "model")
+    page = u.app.pages["settings"]
+    u.click("ChatGPT", page.win)
+    assert "测试连接" not in u.texts(page.win) and "API key" not in u.texts(page.win)
+    u.click("用 ChatGPT 登录", page.win)
+    assert "等你在浏览器里登录" in u.texts(page.win) and "取消" in u.texts(page.win)
+    gate.set()
+    u.until(lambda: "等了 10 分钟" in u.texts(page.win))
+    u.click("用 ChatGPT 登录", page.win)
+    u.until(lambda: "li@example.com" in u.texts(page.win))
+    assert "测试连接" in u.texts(page.win) and "gpt-6-luna" in u.texts(page.win)
+    u.click("退出登录", page.win)
+    u.until(lambda: "用 ChatGPT 登录" in u.texts(page.win))
 
 
 def test_changing_the_colors_keeps_everything_in_place(ui):

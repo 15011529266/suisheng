@@ -13,6 +13,7 @@ from skydive_agent.actions.marks import Camera, Shot
 from skydive_agent.agent.dialogue import Request, Turn
 from skydive_agent.llm import check as checking
 from skydive_agent.llm.catalog import VENDORS, ModelSettings, create_model
+from skydive_agent.llm.chatgpt import Account
 from skydive_agent.llm.claude import ClaudeModel
 from skydive_agent.llm.compatible import CompatibleModel, Dialect, clean_base, is_loopback
 from skydive_agent.llm.errors import ModelError, explain
@@ -100,13 +101,15 @@ def test_every_provider_is_asked_in_its_own_way(vendor):
 
 
 def test_catalogue_is_complete():
+    account = Account()
+    account.login.refresh = "r"
     for v in VENDORS.values():
         s = ModelSettings(v.id, model="" if v.fast else "x", key=KEY, base_url="" if v.sites or v.kind == "ollama" else "http://127.0.0.1:1")
         for strong in (False, True):
-            m = create_model(s, strong=strong)
-            assert m.model == ((v.strong if strong else v.fast) or "x") and m.camera.normalized == (v.kind != "claude" and v.id not in ("openai", "custom"))
+            m = create_model(s, strong=strong, account=account)
+            assert m.model == ((v.strong if strong else v.fast) or "x") and m.camera.normalized == (v.kind != "claude" and v.id not in ("openai", "chatgpt", "custom"))
             asyncio.run(m.aclose())
-        assert v.kind == "ollama" or v.id == "custom" or v.fast in v.models and v.strong in v.models and v.key_page.startswith("https://")
+        assert v.kind == "ollama" or v.id == "custom" or v.fast in v.models and v.strong in v.models and (v.kind == "chatgpt" or v.key_page.startswith("https://"))
 
 
 def test_strong_model_follows_the_choice_of_the_user():

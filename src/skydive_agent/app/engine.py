@@ -33,6 +33,7 @@ import re
 import sys
 import threading
 import time
+import webbrowser
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -45,7 +46,8 @@ from ..actions.desk import Desk
 from ..agent.pilot import Card, Pilot, PilotSettings, PilotUI
 from ..agent.steering import Instruction, classify, tidy
 from ..config import ASRConfig
-from ..llm.catalog import ModelSettings, create_model
+from ..llm.catalog import VENDORS, ModelSettings, create_model
+from ..llm.chatgpt import Account, pick
 from ..llm.check import check, check_settings
 from ..llm.errors import ModelError
 from ..llm.ollama import Ollama
@@ -130,6 +132,7 @@ class Engine(PilotUI):
         self.emit = emit
         self.store = store or Store()
         self.settings = self.store.load()
+        self.account = Account(self.store.folder / "chatgpt.bin", self.store.box)
         self.windows: frozenset[int] = frozenset()  # SuiSheng's own windows
         self.exposed = False  # they show up in screenshots
         self.behind = threading.Event()  # they are off the screen now
@@ -277,8 +280,8 @@ class Engine(PilotUI):
         self._no_model = NO_MODEL if chosen is None else f"{chosen.ready()}，请到设置里补上"
         if chosen is not None and not chosen.ready():
             try:
-                quick = create_model(chosen, shield=self.shield)
-                strong = create_model(chosen, strong=True, shield=self.shield)
+                quick = create_model(chosen, shield=self.shield, account=self.account)
+                strong = create_model(chosen, strong=True, shield=self.shield, account=self.account)
             except (ModelError, ImportError) as exc:
                 self._no_model = str(exc)
             else:
@@ -346,7 +349,39 @@ class Engine(PilotUI):
 
     async def check_model(self, chosen: ModelSettings) -> Any:
         """The "test connection" button."""
-        return await check_settings(chosen)
+        return await check_settings(chosen, account=self.account)
+
+    # ------------------------------------------------------------------ the ChatGPT account
+    async def chatgpt_sign_in(self) -> str:
+        """Opens the browser and returns the name of the account. Raises ModelError with the reason when it did not work."""
+        await self.account.sign_in(lambda url: asyncio.to_thread(webbrowser.open, url))
+        try:
+            await self.chatgpt_models()
+        except ModelError as exc:
+            print(f"[SuiSheng] ChatGPT models: {exc}", flush=True)  # the usual names are tried then
+        await self._change_model()
+        return self.account.login.email or "已登录"
+
+    async def chatgpt_models(self) -> list[str]:
+        """What this plan offers. A chosen model that is not among them is replaced."""
+        have = await self.account.fetch_models()
+        c, v = self.settings.choice("chatgpt"), VENDORS["chatgpt"]
+        if have:
+            quick = c.model if c.model in have else pick(have, (v.fast, v.strong))
+            strong = c.strong if c.strong in have else pick(have, (v.strong, quick))
+            if (quick, strong) != (c.model, c.strong):
+                c.model, c.strong = quick, strong
+                await self._save()
+        return have
+
+    async def chatgpt_sign_out(self) -> None:
+        try:
+            await self.account.sign_out()
+        finally:
+            await self._change_model()
+
+    async def chatgpt_cancel(self) -> None:
+        self.account.cancel()
 
     async def local_models(self) -> tuple[str, list[str]]:
         """Version of Ollama and the models on this computer. Raises ModelError when it does not run."""

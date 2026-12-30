@@ -6,7 +6,7 @@
 - **看屏幕操作**：AI 按编号点按钮，不猜坐标；一次能做最多 5 步。
 - **不抢鼠标**：能在后台点的就在后台点。你一动鼠标，它就停下让给你。
 - **敏感操作先问你**：发送、付款、删除、提交这类，点了“允许”才做。
-- **模型自己选**：通义千问、豆包、DeepSeek、Kimi、OpenAI、Claude 的 API，或者装在自己电脑上的本地模型。
+- **模型自己选**：通义千问、豆包、DeepSeek、Kimi、OpenAI、Claude 的 API，ChatGPT 会员账号，或者装在自己电脑上的本地模型。
 
 > 这是早期版本。还没有在各种电脑上充分测试，重要的事情请看着它做。
 
@@ -31,6 +31,7 @@
 | 豆包 | [火山方舟](https://www.volcengine.com/docs/82379/1541594) | 要先在控制台的“开通管理”里开通用到的模型 |
 | DeepSeek | [DeepSeek 开放平台](https://platform.deepseek.com/api_keys) | |
 | Kimi | [Kimi 开放平台](https://platform.kimi.com/docs/get-api-key) | Kimi Code 的 key 不能用；国内站和国际站的 key 不通用 |
+| ChatGPT 会员 | 不用 key，点“用 ChatGPT 登录”，在浏览器里同意 | 用量算在你的套餐里。只限个人在自己电脑上用，见下面说明 |
 | OpenAI | [OpenAI Platform](https://platform.openai.com/api-keys) | 按用量付费，和 ChatGPT 会员分开算 |
 | Claude | [Claude Console](https://platform.claude.com/settings/keys) | 按用量付费。Claude 会员账号不能用在这里 |
 | 本地模型 | 先装 [Ollama](https://ollama.com/download)，再在随声里点“下载” | 免费，画面不离开电脑。最好有独立显卡，没有的话看一次屏幕会很慢 |
@@ -38,7 +39,7 @@
 
 **两边配合**：同时配好一个云端模型和本地模型后，简单操作由本地做，复杂的由云端想好步骤、本机照着做，密码管理器和网银这类窗口只给本地模型看。本地模型太慢或者不够准时，会自动少用它。可以在设置里改成“只用云端”或“只用本地”。
 
-用 ChatGPT 会员账号登录还在做。
+**ChatGPT 会员登录**：用的是 OpenAI 官方的“Sign in with ChatGPT”。随声拿不到你的密码和聊天记录，只拿到一个可以随时收回的授权，加密存在这台电脑上。OpenAI 目前只对开源项目和在自己电脑上运行的个人项目开放这个功能，也不是每种套餐都能用（[官方说明](https://developers.openai.com/siwc/token-sharing-open-source)）。如果以后要收费或给公司用，要先向 OpenAI 申请。
 
 ## 怎么用
 

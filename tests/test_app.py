@@ -394,7 +394,7 @@ class Program:
         self.model = Model(*replies, **kw)
         self.made = []
 
-        def create(chosen, strong=False, shield=None):
+        def create(chosen, strong=False, shield=None, account=None):
             self.model.model = chosen.model or "默认"
             self.made.append(self.model.model)
             return self.model

@@ -198,7 +198,7 @@ def program(tmp_path, monkeypatch, *, use="both", tested="", speed=0.0, right=Tr
     s.vendors["ollama"] = VendorChoice(model="qwen3-vl:4b-instruct", tested={"qwen3-vl:4b-instruct": tested} if tested else {})
     made = {}
 
-    def create(chosen, strong=False, shield=None):
+    def create(chosen, strong=False, shield=None, account=None):
         x, y = SPOT[0] / 1.2, SPOT[1] / 0.64
         answer = f'click @{BUTTON if right else 4}\nclick {x:.0f} {y:.0f} "五角星"'
         m = Local(answer, answer, delay=speed) if chosen.vendor == "ollama" else Cloud('click {公开}\nnext "点击 | 预览 | "\nnext "完成 |  | 好了"', 'done "好了"')
