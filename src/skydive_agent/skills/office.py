@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ..actions import com
 from ..safety.gate import ALLOW, Decision, Gate, Scene
 from . import formulas as fx
 
@@ -615,11 +616,7 @@ def _paragraphs(text: str) -> str:
 
 # ---------------------------------------------------------------------- Windows
 def _enter() -> None:
-    if sys.platform == "win32":
-        with contextlib.suppress(ImportError):  # then connecting says so
-            import pythoncom
-
-            pythoncom.CoInitialize()
+    com.join()
 
 
 def _code(exc: BaseException) -> int:

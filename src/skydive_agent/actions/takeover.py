@@ -8,6 +8,7 @@ so the mouse never has to wait for this program.
 from __future__ import annotations
 
 import ctypes
+import itertools
 import math
 import sys
 import threading
@@ -222,6 +223,8 @@ class _RawInput(ctypes.Structure):
 class RawKeyboard:
     """Physical key presses for one thread, without a hook. Injected keys are filtered out."""
 
+    _numbers = itertools.count(1)
+
     def __init__(self, on_press: Callable[[int], Any]) -> None:
         self.on_press = on_press
         u = self._u = ctypes.WinDLL("user32", use_last_error=True)
@@ -236,6 +239,7 @@ class RawKeyboard:
         for name, res, args in (
             ("DefWindowProcW", lresult, [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]),
             ("RegisterClassW", wintypes.ATOM, [ctypes.POINTER(WndClass)]), ("DestroyWindow", wintypes.BOOL, [wintypes.HWND]),
+            ("UnregisterClassW", wintypes.BOOL, [wintypes.LPCWSTR, wintypes.HINSTANCE]),
             ("CreateWindowExW", wintypes.HWND, [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]),
             ("RegisterRawInputDevices", wintypes.BOOL, [ctypes.POINTER(_RawInputDevice), wintypes.UINT, wintypes.UINT]),
             ("GetRawInputData", wintypes.UINT, [wintypes.HANDLE, wintypes.UINT, ctypes.c_void_p, ctypes.POINTER(wintypes.UINT), wintypes.UINT]),
@@ -246,15 +250,17 @@ class RawKeyboard:
             fn.restype, fn.argtypes = res, args
 
         self._proc = proc_t(self._on_message)  # keep a reference while the window lives
-        name = f"SuiShengRawKeys{threading.get_ident()}"
+        # Never the same name twice: Windows would keep calling the function of the first window, which is gone by then.
+        self._name = name = f"SuiShengRawKeys{next(self._numbers)}"
         cls = WndClass(lpfnWndProc=self._proc, lpszClassName=name)
-        u.RegisterClassW(ctypes.byref(cls))
+        if not u.RegisterClassW(ctypes.byref(cls)):
+            raise ctypes.WinError(ctypes.get_last_error())
         self.hwnd = u.CreateWindowExW(0, name, name, 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None)
-        if not self.hwnd:
-            raise ctypes.WinError(ctypes.get_last_error())
         dev = _RawInputDevice(1, 6, 0x100, self.hwnd)  # keyboard, RIDEV_INPUTSINK: also while in the background
-        if not u.RegisterRawInputDevices(ctypes.byref(dev), 1, ctypes.sizeof(dev)):
-            raise ctypes.WinError(ctypes.get_last_error())
+        if not self.hwnd or not u.RegisterRawInputDevices(ctypes.byref(dev), 1, ctypes.sizeof(dev)):
+            exc = ctypes.WinError(ctypes.get_last_error())
+            self._forget()
+            raise exc
 
     def _on_message(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         if msg == 0xFF:  # WM_INPUT
@@ -277,5 +283,10 @@ class RawKeyboard:
     def close(self) -> None:
         dev = _RawInputDevice(1, 6, 0x1, None)  # RIDEV_REMOVE
         self._u.RegisterRawInputDevices(ctypes.byref(dev), 1, ctypes.sizeof(dev))
-        self._u.DestroyWindow(self.hwnd)
+        self._forget()
+
+    def _forget(self) -> None:
+        if self.hwnd:
+            self._u.DestroyWindow(self.hwnd)
+        self._u.UnregisterClassW(self._name, None)
 

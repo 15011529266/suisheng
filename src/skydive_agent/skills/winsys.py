@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..actions import com
+
 FOLDER_IDS = {
     "桌面": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "下载": "374DE290-123F-4565-9164-39C4925E467B", "文档": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
     "图片": "33E28130-4E1E-4676-835A-98395C3BC3BB", "音乐": "4BD8D571-6D19-48D3-BE97-422220080E43", "视频": "18989B1D-99B5-455B-841C-AB7C74E4DDFC",
@@ -53,18 +55,9 @@ class WinSys:
         self._mine = threading.local()  # COM objects must stay in the thread that made them
 
     # ------------------------------------------------------------------ COM
-    @staticmethod
-    def _com() -> None:
-        import comtypes
-
-        try:
-            comtypes.CoInitializeEx()
-        except OSError:
-            pass  # this thread already has another kind of apartment
-
     def shell(self) -> Any:
         if getattr(self._mine, "shell", None) is None:
-            self._com()
+            com.join()
             import comtypes.client
 
             # Late bound on purpose: generated type libraries would have to be written to disk.
@@ -74,7 +67,7 @@ class WinSys:
     # ------------------------------------------------------------------ sound and light
     def _volume(self) -> Any:
         """The current default output; looked up every time because headphones come and go."""
-        self._com()
+        com.join()
         from pycaw.pycaw import AudioUtilities
 
         return AudioUtilities.GetSpeakers().EndpointVolume
@@ -95,7 +88,7 @@ class WinSys:
         return bool(v.GetMute())
 
     def get_brightness(self) -> int:
-        self._com()
+        com.join()
         import screen_brightness_control as sbc
 
         levels = [v for v in sbc.get_brightness() if v is not None]
@@ -104,7 +97,7 @@ class WinSys:
         return int(levels[0])
 
     def set_brightness(self, percent: int) -> int:
-        self._com()
+        com.join()
         import screen_brightness_control as sbc
 
         try:
@@ -123,7 +116,7 @@ class WinSys:
     # ------------------------------------------------------------------ starting things
     def start(self, target: str) -> None:
         """Hand something to the Windows shell. Callers only pass entries of the start menu, checked addresses and checked files."""
-        self._com()
+        com.join()
         os.startfile(target)  # type: ignore[attr-defined]
 
     def reveal(self, path: str) -> None:

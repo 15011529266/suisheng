@@ -140,8 +140,11 @@ def test_notepad(real, folder):
     (OUT / "记事本.jpg").write_bytes(obs.shots[0].jpeg)
     note(f"记事本：{len(obs.marks)} 个控件，{[m.name for m in obs.marks][:12]}")
     assert obs.readable
-    res = r.do("type", text=TEXTS["中文"] + TEXTS["符号"])
-    assert res.ok and res.verify == "ok", res
+    text = TEXTS["中文"] + TEXTS["符号"]
+    res = r.do("type", text=text)
+    box = r.desk.locator.focused()
+    note(f"记事本里写的字：核对 {res.verify}，{res.ms:.0f} 毫秒，控件里是 {box and box.value!r}")
+    assert res.ok and res.verify == "ok" and box.value == text, res
     subprocess.run(["taskkill", "/f", "/im", "notepad.exe"], capture_output=True)
 
 
@@ -299,11 +302,13 @@ def test_hands_on_the_mouse_stop_the_program(real, form):
     r.desk.monitor.arm()
     x, y = 400, 300
     r.desk._mouse((x, y))
-    p = somebody("u.SetCursorPos(int(args[0]), int(args[1])); time.sleep(0.2)", x + 20, y + 20)
+    # Like a hand: Windows counts this as input. Programs that only set the position do not count as the user.
+    move = "w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1); u.mouse_event(0x8001, (int(args[0]) * 65536 + w // 2) // w, (int(args[1]) * 65536 + h // 2) // h, 0, 0); time.sleep(0.2)"
+    p = somebody(move, x + 20, y + 20)
     p.wait(10)
     time.sleep(0.2)
     small = list(taken)
-    p = somebody("u.SetCursorPos(int(args[0]), int(args[1])); time.sleep(0.2)", x + 120, y + 60)
+    p = somebody(move, x + 120, y + 60)
     p.wait(10)
     time.sleep(0.2)
     note(f"鼠标移动 28 像素：{'停' if small else '不停'}；移动 134 像素：{'停' if taken else '不停'}")

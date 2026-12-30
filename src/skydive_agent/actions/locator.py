@@ -15,6 +15,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, TypeVar
 
+from . import com
 from .screen_feed import Rect, area, clip
 
 T = TypeVar("T")
@@ -130,10 +131,8 @@ class Worker:
         threading.Thread(target=self._run, args=(self._gen, self._jobs), name=f"{self._name}-{self._gen}", daemon=True).start()
 
     def _run(self, gen: int, jobs: queue.Queue) -> None:
-        try:
-            ctx: Any = self._setup()
-        except Exception as exc:  # noqa: BLE001
-            ctx = exc
+        ctx = self._try()
+        tried = time.monotonic()
         while gen == self._gen:
             job, future = jobs.get()
             if not future.set_running_or_notify_cancel():
@@ -141,6 +140,8 @@ class Worker:
             if gen == self._gen:
                 self._busy_since = time.monotonic()
             try:
+                if isinstance(ctx, Exception) and time.monotonic() - tried > 2.0:
+                    ctx, tried = self._try(), time.monotonic()
                 if isinstance(ctx, Exception):
                     raise ctx
                 future.set_result(job(ctx))
@@ -148,6 +149,13 @@ class Worker:
                 future.set_exception(exc)
             if gen == self._gen:
                 self._busy_since = None
+
+    def _try(self) -> Any:
+        try:
+            return self._setup()
+        except Exception as exc:  # noqa: BLE001 - the calls that need it get the reason
+            print(f"[SuiSheng] {self._name} did not start: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+            return exc
 
     def submit(self, job: Callable[[Any], T]) -> Future[T]:
         with self._lock:
@@ -174,12 +182,15 @@ class _Uia:
     PROPS = (P_RECT, P_TYPE, P_NAME, P_FOCUS, P_ENABLED, P_AID, P_CLASS, P_PASSWORD, P_HWND, P_HAS_EXPAND, P_HAS_INVOKE, P_HAS_SCROLL,
              P_HAS_SELECT, P_HAS_TEXT, P_HAS_TOGGLE, P_HAS_VALUE, P_VALUE, P_READONLY, P_EXPAND_STATE, P_SELECTED, P_TOGGLE_STATE, P_FOCUSABLE)
 
+    _writing = threading.Lock()
+
     def __init__(self) -> None:
+        com.join()
         import comtypes
         import comtypes.client
 
-        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
-        self.mod = comtypes.client.GetModule("UIAutomationCore.dll")
+        with self._writing:  # the first time this writes a file, which the other thread must not read half finished
+            self.mod = comtypes.client.GetModule("UIAutomationCore.dll")
         try:
             self.uia = comtypes.CoCreateInstance(self.mod.CUIAutomation8._reg_clsid_, self.mod.IUIAutomation2, comtypes.CLSCTX_INPROC_SERVER)
             self.uia.AutoSetFocus = False  # looking at a control must never move the focus

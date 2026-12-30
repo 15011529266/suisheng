@@ -7,12 +7,14 @@ from __future__ import annotations
 import re
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import numpy as np
 from PIL import Image
 
+from . import com
 from .screen_feed import Rect, boxes_of, changed_blocks, luma
 
 _CJK = r"\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f"
@@ -71,8 +73,12 @@ class WinOcr:
         if self._engine is None:
             raise OSError("no recognizer language installed")
         self.limit = int(OcrEngine.max_image_dimension)
+        self._thread = ThreadPoolExecutor(1, "ocr", initializer=com.join)  # waiting for the answer is not possible in every thread
 
     def read(self, bgra: np.ndarray) -> list[TextLine]:
+        return self._thread.submit(self._read, bgra).result()
+
+    def _read(self, bgra: np.ndarray) -> list[TextLine]:
         from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
 
         h, w = bgra.shape[:2]

@@ -21,6 +21,8 @@ from typing import Any, Callable, Protocol
 
 import numpy as np
 
+from . import com
+
 Rect = tuple[int, int, int, int]
 BLOCK = 16
 
@@ -256,6 +258,7 @@ class Dxgi:
     """dxcam cameras, one per display. `None` from the library means "nothing new": the last picture is still right."""
 
     def __init__(self, backend: str = "dxgi") -> None:
+        com.join()  # the library loads comtypes
         import dxcam
 
         self.backend, self._cams, self._last = backend, [], {}

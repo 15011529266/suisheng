@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from ..safety.privacy import find_numbers
 
@@ -79,4 +80,41 @@ def _watch(path: Path) -> None:
     if path.exists() and path.stat().st_size > 200_000:
         path.unlink()
     _crash_file = path.open("a", encoding="utf-8")
-    faulthandler.enable(_crash_file)
+    last_words(_crash_file)
+
+
+_filter: Any = None
+
+
+def last_words(file: Any) -> None:
+    """Writes down what every thread was doing when the program is about to be ended by an error outside Python."""
+    global _filter
+    if sys.platform != "win32":
+        faulthandler.enable(file)
+        return
+    # `faulthandler.enable` also writes a page for every error that Windows raises and settles by itself.
+    # Reading the controls of a window causes several of those a second.
+    import ctypes
+
+    class Record(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_uint32), ("flags", ctypes.c_uint32), ("next", ctypes.c_void_p), ("address", ctypes.c_void_p)]
+
+    class Pointers(ctypes.Structure):
+        _fields_ = [("record", ctypes.POINTER(Record)), ("context", ctypes.c_void_p)]
+
+    kind = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.POINTER(Pointers))
+
+    def tell(info: Any) -> int:
+        try:
+            r = info.contents.record.contents
+            file.write(f"\n{time.strftime('%m-%d %H:%M:%S')} Windows error 0x{r.code:08x} at 0x{r.address or 0:x}\n")
+            file.flush()
+            faulthandler.dump_traceback(file)
+        except Exception:  # noqa: BLE001, S110 - the program ends anyway
+            pass
+        return 0  # go on: Windows ends the program, and its starter opens it again
+
+    _filter = kind(tell)
+    set_filter = ctypes.windll.kernel32.SetUnhandledExceptionFilter
+    set_filter.restype, set_filter.argtypes = ctypes.c_void_p, [kind]
+    set_filter(_filter)

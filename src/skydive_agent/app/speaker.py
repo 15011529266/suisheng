@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ..actions import com
 from ..audio.tts import LocalDesktopTTSPlayer, clean_tts_text, contains_cjk
 
 _CHINESE = ("804", "404", "c04", "1004")
@@ -18,10 +19,9 @@ class Sapi:
     """The speech interface of Windows, used from one thread only."""
 
     def __init__(self) -> None:
-        import pythoncom
+        com.join()
         import win32com.client
 
-        pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
         self._voice = win32com.client.Dispatch("SAPI.SpVoice")
         self._default = self._voice.Voice
 

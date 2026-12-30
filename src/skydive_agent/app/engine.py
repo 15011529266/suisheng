@@ -159,6 +159,7 @@ class Engine(PilotUI):
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ready, self._quit = threading.Event(), asyncio.Event()
+        self._measuring = asyncio.Lock()
         self._cards: dict[int, tuple[Card, asyncio.Future[str]]] = {}
         self._ids = itertools.count(1)
         self._models: tuple[Any, Any] | None = None
@@ -334,6 +335,11 @@ class Engine(PilotUI):
         if crew is None or crew.helper is None or crew.helper.name in crew.ms:
             return
         await self.pilot.wait()
+        async with self._measuring:
+            if crew.helper.name not in crew.ms:
+                await self._measure(crew)
+
+    async def _measure(self, crew: Crew) -> None:
         report = await check(crew.helper)
         if not report.ok and not report.total_ms:
             return  # Ollama is not running; that says nothing about the model

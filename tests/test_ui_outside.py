@@ -1,6 +1,7 @@
 """The page where tools from outside are connected."""
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -27,7 +28,7 @@ def test_add_a_tool_look_at_it_and_drop_it(ui, asked):  # noqa: F811
     assert "已经接上的" not in u.texts(page.win)
     u.click("添加", page.win)
     assert "请粘贴工具网站给的配置" in u.texts(page.win) and asked == []
-    page._new_config.box.insert("1.0", f'{{"mcpServers": {{\n  "notes": {{"command": "{sys.executable}", "args": ["{SCRIPT}"],\n "env": {{"A": "b"}} }}\n}} }}')
+    page._new_config.box.insert("1.0", f'{{"mcpServers": {{\n  "notes": {{"command": {json.dumps(sys.executable)}, "args": [{json.dumps(str(SCRIPT))}],\n "env": {{"A": "b"}} }}\n}} }}')
     u.click("添加", page.win)
     assert "会在你的电脑上运行" in asked[0] and str(SCRIPT) in asked[0]
     assert page._new_config.get() == []  # ready for the next one

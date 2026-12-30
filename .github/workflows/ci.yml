@@ -100,18 +100,21 @@ jobs:
           $py = "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe"
           pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest pluggy iniconfig pygments colorama
           $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
-          & $py -m pytest -q -p no:cacheprovider tests\windows
+          & $py -m pytest -q -p no:cacheprovider -p no:faulthandler tests\windows
+          $code = $LASTEXITCODE
+          Get-Content dist\real\notes.txt, dist\real\crash.txt -Encoding utf8 -ErrorAction SilentlyContinue
+          exit $code
       - name: The other tests, with the same Python
         if: ${{ !cancelled() }}
         shell: pwsh
         env:
           PYTHONUTF8: "1"
         run: |
-          pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest-xdist execnet
+          pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest-xdist execnet silero-vad
           $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
           & "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe" -m pytest -q -n 4 -p no:cacheprovider
       - name: A second desktop (a trial, see docs/second-desktop.md)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, 'second desktop')) }}
         continue-on-error: true
         timeout-minutes: 8
         shell: pwsh
@@ -126,13 +129,18 @@ jobs:
           $env:SUISHENG_PROBE_PASSWORD = $word
           $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
           & "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe" tests\windows\second_desktop.py --run --enable
+      - name: Logs
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\real\logs | Out-Null
+          Copy-Item "$env:LOCALAPPDATA\SuiSheng\logs\*" dist\real\logs -ErrorAction SilentlyContinue
+          exit 0
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
           name: windows-results
-          path: |
-            dist/real
-            ~/AppData/Local/SuiSheng/logs
+          path: dist/real
           retention-days: 14
 
   release:

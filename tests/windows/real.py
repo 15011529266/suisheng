@@ -24,7 +24,8 @@ def build(folder: Path) -> Path:
 def until(what, seconds=10.0, step=0.02):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        if value := what():
+        value = what()
+        if value.size if hasattr(value, "shape") else value:  # a picture or anything else
             return value
         time.sleep(step)
     raise AssertionError("it did not happen in time")
@@ -57,7 +58,7 @@ class Form:
         path = Path(f"{self.log}.{name}.txt")
         for _ in range(20):
             try:
-                return path.read_text("utf-8", newline="") if path.exists() else ""
+                return path.read_bytes().decode("utf-8") if path.exists() else ""
             except PermissionError:
                 time.sleep(0.01)
         return ""
