@@ -19,6 +19,8 @@ from typing import Any
 
 import httpx
 
+from .weights import unsigned
+
 TRIES = 4  # in a row, without a single new byte
 READY, TRYING = "ready.txt", "trying.txt"
 MOST_CRASHES = 2
@@ -63,6 +65,7 @@ class Pack:
     names: tuple[str, ...]  # what has to be there in the end
     ways: tuple[tuple[Piece, ...], ...]
     disk: int  # bytes when it is unpacked
+    exact: tuple[str, ...] = ()  # models that count wrong on many processors until they are rewritten, see weights.py
 
     @property
     def size(self) -> int:
@@ -71,7 +74,7 @@ class Pack:
     @property
     def mark(self) -> str:
         """Changes when another version of the files is wanted."""
-        return hashlib.sha256("\n".join(sorted(p.sha256 for way in self.ways for p in way)).encode()).hexdigest()[:16]
+        return hashlib.sha256("\n".join([*sorted(p.sha256 for way in self.ways for p in way), *self.exact]).encode()).hexdigest()[:16]
 
 
 def _from(base: str, files: tuple[tuple[str, int, str], ...]) -> tuple[Piece, ...]:
@@ -109,7 +112,7 @@ PACKS: dict[str, Pack] = {p.id: p for p in (
         (Piece("nano.tar.bz2", 750635863, "c1e1bf4b31249e7f4b1af9c0e7682efa72aed939e04274cbc969ba3cb60a0c60", f"{_SCOPE}/csukuangfj/asr-models/resolve/master/{_NANO_NAME}.tar.bz2", _NANO_NAME),),
         *(_from(f"{hub}/csukuangfj/{_NANO_NAME}/resolve/main", _NANO) for hub in _HUBS),
         (Piece("nano.tar.bz2", 841730611, "eb43d7ccc2e86b243f6a03b7df361033dda66db9523d1a92bf6aca2b50c9476b", f"{_K2}/asr-models/{_NANO_NAME}.tar.bz2", _NANO_NAME),),
-    ), 1_010_000_000),
+    ), 1_010_000_000, exact=("llm.int8.onnx",)),
     Pack("kokoro", "更自然的声音", tuple(n for n, _, _ in _KOKORO), (
         _from(f"{_HUBS[0]}/csukuangfj/kokoro-multi-lang-v1_1/resolve/main", _KOKORO),
         (Piece("kokoro.tar.bz2", 364828737, "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62", f"{_K2}/tts-models/kokoro-multi-lang-v1_1.tar.bz2", "kokoro-multi-lang-v1_1"),),
@@ -305,6 +308,12 @@ class Packs:
                 os.replace(work / p.sha256[:20], new / p.name)
         if missing := [n for n in pack.names if not (new / n).is_file()]:
             raise _Again(f"{missing[0]} is missing")
+        for name in pack.exact:
+            _go_on(stop)
+            try:
+                unsigned(new / name)
+            except (ValueError, KeyError, IndexError) as exc:
+                raise _Again(f"{name} cannot be rewritten: {exc}") from exc
         (new / READY).write_text(pack.mark, "ascii")
         shutil.rmtree(here, ignore_errors=True)
         os.replace(new, here)

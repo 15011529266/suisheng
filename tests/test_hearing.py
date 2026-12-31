@@ -9,6 +9,7 @@ import sys
 import tarfile
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -32,6 +33,7 @@ from skydive_agent.app.packs import PACKS, Fetch, Pack, PackError, Packs, Piece,
 from skydive_agent.app.settings import Settings
 from skydive_agent.app.speaker import Voices
 from skydive_agent.app.voice import FRAME, Listener
+from skydive_agent.app.weights import unsigned
 from skydive_agent.skills.sound import as_order, names_near
 
 # ------------------------------------------------------------------ models fetched in the background
@@ -193,6 +195,54 @@ def test_the_program_does_not_wait_for_a_library_when_it_closes():
     done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=25)
     assert (done.returncode, done.stdout.strip()) == (3, "bye"), done.stderr
     assert time.monotonic() - t0 < 20
+
+
+# -------------------------------------------------------- a small model, written by hand
+def field(n: int, value: bytes | int) -> bytes:
+    if isinstance(value, int):
+        return bytes([n << 3, value])
+    size = len(value)
+    return bytes([n << 3 | 2]) + (bytes([size]) if size < 0x80 else bytes([size & 0x7F | 0x80, size >> 7])) + value
+
+
+def model(kind=3, zero=b"\0\0", inputs=(b"x", b"w", b"zx", b"zw")) -> bytes:
+    step = field(1, b"".join(field(1, i) for i in inputs) + field(2, b"y") + field(4, b"MatMulInteger"))
+    other = field(1, field(1, b"x") + field(1, b"keep") + field(4, b"Add"))
+    weights = field(5, field(1, 200 % 128) + field(2, kind) + field(8, b"w") + field(9, bytes([0, 1, 127, 129, 255] * 30)))
+    zeros = field(5, field(1, 2) + field(2, kind) + field(5, zero) + field(8, b"zw"))
+    keep = field(5, field(1, 2) + field(2, 3) + field(8, b"keep") + field(9, b"\1\2"))
+    return field(1, 8) + field(7, step + weights + zeros + keep + other) + field(8, field(2, 17))
+
+
+def test_a_model_is_rewritten_so_that_every_processor_counts_right(tmp_path):
+    path = tmp_path / "用户 张三.onnx"
+    path.write_bytes(model())
+    assert unsigned(path) == 2
+    new = path.read_bytes()
+    assert len(new) == len(model()) and bytes([128, 129, 255, 1, 127] * 30) in new
+    assert field(1, 2) + field(2, 2) + field(9, b"\x80\x80") + field(8, b"zw") in new  # the zero moves with the numbers
+    assert field(2, 3) + field(8, b"keep") + field(9, b"\1\2") in new  # used by something else
+    assert unsigned(path) == 0 and path.read_bytes() == new  # done once only
+    for odd in (model(zero=b"\0\1"), model(inputs=(b"x", b"w")), model()[:-3], b"\x0b" * 40):
+        path.write_bytes(odd)
+        with pytest.raises((ValueError, IndexError)):
+            unsigned(path)
+        assert path.read_bytes() == odd
+
+
+def test_a_pack_with_such_a_model_is_rewritten_before_it_is_used(tmp_path):
+    data = model()
+    way = (Piece("m.onnx", len(data), sha(data), "https://one.test/m"),)
+    p = packs(tmp_path, Net(files={"/m": data}), way, names=("m.onnx",))
+    plain = p.packs["p"].mark
+    p.packs["p"] = replace(p.packs["p"], exact=("m.onnx",))
+    assert p.packs["p"].mark != plain
+    assert (asyncio.run(p.get("p")) / "m.onnx").read_bytes() not in (b"", data)
+    p = packs(tmp_path / "2", Net(files={"/m": b"\x0b" * 9}), (Piece("m.onnx", 9, sha(b"\x0b" * 9), "https://one.test/m"),), names=("m.onnx",))
+    p.packs["p"] = replace(p.packs["p"], exact=("m.onnx",))
+    with pytest.raises(PackError):
+        asyncio.run(p.get("p"))
+    assert p.ready("p") is None
 
 
 def test_the_real_packs_are_pinned_and_have_more_than_one_source():

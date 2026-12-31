@@ -3,7 +3,7 @@ name: CI
 # Every push: tests on Linux, and beside them the installer, then the installer and the program on a real Windows.
 # A new version number in src/skydive_agent/app/version.py: the same with a smaller installer. When all tests have passed,
 # it gets its tag and ends up under Releases, where every installed SuiSheng finds it. A version that is there already is
-# never replaced.
+# never replaced, and a commit whose message says "only a trial" is never published.
 on:
   push:
     branches: [main]
@@ -118,7 +118,7 @@ jobs:
           $py = "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe"
           pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest pluggy iniconfig pygments colorama
           $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
-          & $py -m pytest -q -p no:cacheprovider -p no:faulthandler --tb=short tests\windows
+          & $py -m pytest -q -p no:cacheprovider -p no:faulthandler --tb=short tests\windows --ignore tests\windows\test_real_voice.py
           $code = $LASTEXITCODE
           Get-Content dist\real\notes.txt -Encoding utf8 -ErrorAction SilentlyContinue
           if ($code -notin 0, 1) { Get-Content dist\real\failed.txt, dist\real\crash.txt -Encoding utf8 -ErrorAction SilentlyContinue }
@@ -162,10 +162,47 @@ jobs:
           path: dist/real
           retention-days: 14
 
+  voices:
+    # GitHub has computers with different processors, and models do not count the same on all of them.
+    name: Voice and hearing
+    needs: package
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-latest, windows-2022]
+        computer: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: setup
+      - name: Speak and listen
+        shell: pwsh
+        env:
+          SUISHENG_REAL: "1"
+          PYTHONUTF8: "1"
+        run: |
+          Start-Process setup\SuiSheng-Setup.exe "/S" -Wait
+          pip install --target "$env:RUNNER_TEMP\extra" --no-deps pytest pluggy iniconfig pygments colorama
+          $env:PYTHONPATH = "$env:RUNNER_TEMP\extra;$PWD\src;$PWD\tests"
+          & "$env:LOCALAPPDATA\Programs\SuiSheng\python\python.exe" -m pytest -q -p no:cacheprovider -p no:faulthandler --tb=short tests\windows\test_real_voice.py
+          $code = $LASTEXITCODE
+          Get-Content dist\real\notes.txt -Encoding utf8 -ErrorAction SilentlyContinue
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: voice-${{ matrix.system }}-${{ matrix.computer }}
+          path: dist/real
+          retention-days: 14
+
   release:
     name: Release
-    needs: [linux, package, windows]
-    if: ${{ needs.package.outputs.new == 'true' }}
+    needs: [linux, package, windows, voices]
+    if: ${{ needs.package.outputs.new == 'true' && !contains(github.event.head_commit.message, 'only a trial') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
