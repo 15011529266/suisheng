@@ -23,7 +23,7 @@ from bar import Bar  # noqa: E402
 from canvas import Canvas  # noqa: E402
 from cards import Cards  # noqa: E402
 
-from skydive_agent.app import log  # noqa: E402
+from skydive_agent.app import log, packs  # noqa: E402
 from skydive_agent.app.engine import Engine  # noqa: E402
 from skydive_agent.app.settings import HOTKEYS, Settings, Store  # noqa: E402
 from skydive_agent.app.version import VERSION  # noqa: E402
@@ -589,5 +589,16 @@ def _main() -> int:
     return 0
 
 
+def leave(code: int) -> None:
+    """Everything is put away by now. A library that is just loading a model must not keep the program open: an update waits for its end."""
+    packs.closing()
+    for out in (sys.stdout, sys.stderr):
+        try:
+            out.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    leave(main())

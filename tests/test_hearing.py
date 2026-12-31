@@ -4,24 +4,35 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import subprocess
+import sys
 import tarfile
+import threading
 import time
+from pathlib import Path
 
 import httpx
 import numpy as np
 import pytest
+from test_app import Ear, frames, listen, program  # noqa: F401
 
 from skydive_agent.app import engine as engine_module
 from skydive_agent.app import hearing, natural
 from skydive_agent.app.hearing import Careful, louder, plausible
-from skydive_agent.app.natural import VOICES, Natural, Sound, even, numbers, pieces, speakable
-from skydive_agent.app.packs import PACKS, Fetch, Pack, PackError, Packs, Piece
+from skydive_agent.app.natural import (
+    VOICES,
+    Natural,
+    Sound,
+    even,
+    numbers,
+    pieces,
+    speakable,
+)
+from skydive_agent.app.packs import PACKS, Fetch, Pack, PackError, Packs, Piece, closing
 from skydive_agent.app.settings import Settings
 from skydive_agent.app.speaker import Voices
 from skydive_agent.app.voice import FRAME, Listener
 from skydive_agent.skills.sound import as_order, names_near
-from test_app import Ear, frames, listen, program  # noqa: F401
-
 
 # ------------------------------------------------------------------ models fetched in the background
 A, B = b"a" * 5000, bytes(range(256)) * 40
@@ -130,6 +141,58 @@ def test_a_pack_that_kills_the_program_twice_is_left_alone(tmp_path):
             raise RuntimeError  # stands for the end of the process
         assert (p.ready("p") is None) == (n == 2)
     assert p.broken("p") and asyncio.run(p.get("p")) == here and not p.broken("p")  # fetched anew
+
+
+def test_closing_while_a_model_loads_is_no_crash(tmp_path):
+    p = packs(tmp_path, Net(), SINGLE)
+    mark = asyncio.run(p.get("p")) / "trying.txt"
+    with p.trying("p"):
+        closing()
+        assert not mark.exists()
+    with pytest.raises(RuntimeError), p.trying("p"):
+        raise RuntimeError
+    with p.trying("p"):
+        assert mark.read_text("ascii") == "2"
+        closing()
+        assert mark.read_text("ascii") == "1" and p.ready("p")  # the real crash still counts
+    assert not mark.exists()
+
+
+def test_unpacking_ends_when_the_program_closes(tmp_path, monkeypatch):
+    p, going = packs(tmp_path, Net(), WHOLE), threading.Event()
+    unpack = Packs._unpack
+
+    def slow(stop, *args):  # as on a real computer, where this takes a minute
+        going.set()
+        assert stop.wait(10)
+        unpack(stop, *args)
+
+    monkeypatch.setattr(p, "_unpack", slow)
+
+    async def go():
+        job = asyncio.ensure_future(p.get("p"))
+        while not going.is_set():
+            await asyncio.sleep(0.005)
+        t0 = time.monotonic()
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        assert time.monotonic() - t0 < 1 and p.ready("p") is None and not (tmp_path / "models/p.loading/new/a").exists()
+
+    asyncio.run(go())
+    monkeypatch.undo()
+    net = Net()
+    p._transport = httpx.MockTransport(net)
+    assert asyncio.run(p.get("p")).is_dir() and net.asked == []  # what was fetched is still there
+
+
+def test_the_program_does_not_wait_for_a_library_when_it_closes():
+    code = ("import sys, time; sys.path[:0] = ['windows', 'src']; import suisheng; from concurrent.futures import ThreadPoolExecutor\n"
+            "ThreadPoolExecutor(1).submit(time.sleep, 30); print('bye'); suisheng.leave(3)")
+    t0 = time.monotonic()
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=25)
+    assert (done.returncode, done.stdout.strip()) == (3, "bye"), done.stderr
+    assert time.monotonic() - t0 < 20
 
 
 def test_the_real_packs_are_pinned_and_have_more_than_one_source():

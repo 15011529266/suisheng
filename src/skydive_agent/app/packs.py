@@ -10,10 +10,12 @@ import hashlib
 import os
 import shutil
 import tarfile
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -122,6 +124,27 @@ PACKS: dict[str, Pack] = {p.id: p for p in (
 )}
 
 
+class _Stopped(Exception):
+    """The program is closing, or the user does not want this pack."""
+
+
+def _go_on(stop: threading.Event) -> None:
+    if stop.is_set():
+        raise _Stopped
+
+
+_LOADING: dict[Path, int] = {}  # what is being loaded right now, with the crashes counted before
+
+
+def closing() -> None:
+    """The user closes the program while a model is being loaded. That is no crash."""
+    for mark, before in list(_LOADING.items()):
+        try:
+            mark.write_text(str(before), "ascii") if before else mark.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 class Packs:
     def __init__(self, folder: Path, *, packs: dict[str, Pack] | None = None, transport: httpx.AsyncBaseTransport | None = None, pause_s: float = 1.5) -> None:
         self.root, self.packs, self._transport, self._pause = folder / "models", PACKS if packs is None else packs, transport, pause_s
@@ -153,7 +176,11 @@ class Packs:
             mark.write_text(str(n + 1), "ascii")
         except OSError:
             pass
-        yield
+        _LOADING[mark] = n
+        try:
+            yield
+        finally:
+            _LOADING.pop(mark, None)
         mark.unlink(missing_ok=True)
 
     def remove(self, id_: str) -> None:
@@ -178,13 +205,26 @@ class Packs:
             for n, way in enumerate(pack.ways):
                 try:
                     await self._fetch(way, work, progress)
-                    await asyncio.to_thread(self._put_together, pack, way, work)
+                    await self._aside(self._put_together, pack, way, work)
                     return self.root / id_
                 except _Again as exc:
                     print(f"[Packs] {id_}, way {n + 1}: {str(exc)[:200]}", flush=True)
                 except (OSError, tarfile.TarError, EOFError) as exc:
                     raise PackError(f"没有存下来：{exc}") from exc
             raise PackError("没有下载完。下次会从断开的地方接着下")
+
+    @staticmethod
+    async def _aside(work: Callable[..., Any], *args: Any) -> Any:
+        """On another thread, which is told to stop when this is cancelled: unpacking takes a minute, and the program has to close at once."""
+        stop = threading.Event()
+        job = asyncio.ensure_future(asyncio.to_thread(work, stop, *args))
+        try:
+            return await asyncio.shield(job)
+        except asyncio.CancelledError:
+            stop.set()
+            await asyncio.wait({job})  # nobody else may touch these files before
+            job.exception()
+            raise
 
     async def _fetch(self, way: tuple[Piece, ...], work: Path, progress: Callable[[int, int], None]) -> None:
         from ..llm.vision import tls
@@ -216,7 +256,7 @@ class Packs:
                 raise _Again(f"{p.url.split('/')[2]}: {why}")
             if now != p.size:
                 await asyncio.sleep(self._pause)
-        if not await asyncio.to_thread(self._is, part, p.sha256):
+        if not await self._aside(self._is, part, p.sha256):
             part.unlink()
             raise _Again(f"{p.url.split('/')[2]}: {p.name} is not the file that was pinned")
         os.replace(part, whole)
@@ -244,17 +284,21 @@ class Packs:
             raise _Again("longer than announced")
 
     @staticmethod
-    def _is(path: Path, sha256: str) -> bool:
+    def _is(stop: threading.Event, path: Path, sha256: str) -> bool:
+        h = hashlib.sha256()
         with path.open("rb") as f:
-            return hashlib.file_digest(f, "sha256").hexdigest() == sha256
+            while data := f.read(1 << 20):
+                _go_on(stop)
+                h.update(data)
+        return h.hexdigest() == sha256
 
-    def _put_together(self, pack: Pack, way: tuple[Piece, ...], work: Path) -> None:
+    def _put_together(self, stop: threading.Event, pack: Pack, way: tuple[Piece, ...], work: Path) -> None:
         """Build the folder next to its place and move it there in one step."""
         new, here = work / "new", self.root / pack.id
         shutil.rmtree(new, ignore_errors=True)
         for p in way:
             if p.top:
-                self._unpack(work / p.sha256[:20], p.top, pack.names, new)
+                self._unpack(stop, work / p.sha256[:20], p.top, pack.names, new)
         for p in way:
             if not p.top:
                 (new / p.name).parent.mkdir(parents=True, exist_ok=True)
@@ -267,18 +311,21 @@ class Packs:
         shutil.rmtree(work, ignore_errors=True)
 
     @staticmethod
-    def _unpack(archive: Path, top: str, names: tuple[str, ...], out: Path) -> None:
+    def _unpack(stop: threading.Event, archive: Path, top: str, names: tuple[str, ...], out: Path) -> None:
         left = {f"{top}/{n}": n for n in names}
         with tarfile.open(archive, "r|bz2") as tar:
             for member in tar:
+                _go_on(stop)
                 name = left.pop(member.name.removeprefix("./"), "")
                 if not name or not member.isfile():
                     continue
                 (out / name).parent.mkdir(parents=True, exist_ok=True)
                 with tar.extractfile(member) as src, (out / name).open("wb") as dst:  # type: ignore[union-attr]
-                    shutil.copyfileobj(src, dst, 1 << 20)
+                    while data := src.read(1 << 20):  # type: ignore[union-attr]
+                        _go_on(stop)
+                        dst.write(data)
                 if not left:
                     break
 
 
-__all__ = ["PACKS", "Fetch", "Pack", "PackError", "Packs", "Piece"]
+__all__ = ["PACKS", "Fetch", "Pack", "PackError", "Packs", "Piece", "closing"]
