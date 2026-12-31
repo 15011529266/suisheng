@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 
 from ..audio.vad import rms_dbfs
-from ..skills.sound import pinyin, soft
+from ..skills.sound import as_order, pinyin, soft
 
 RATE = 16000
 FRAME = 1024  # bytes: 512 samples, 32 ms, what the speech detector wants
@@ -127,6 +127,8 @@ class Timing:
     look_ms: int = 192  # a pause this long starts the recognition
     end_ms: int = 480  # and this one ends the sentence
     unfinished_ms: int = 1100  # unless it sounds as if more is coming
+    careful_ms: int = 288  # a pause this long starts the careful recognition
+    waiting_ms: int = 4000  # while that goes on, the user may simply go on speaking
     partial_ms: int = 420  # the words so far, for the caption
     lead_ms: int = 256  # kept from before the beginning
     max_ms: int = 30_000
@@ -141,6 +143,8 @@ class _Utterance:
     known: tuple[int, str] = (0, "")  # audio length that was recognized, and the words
     job: asyncio.Task[None] | None = None
     job_to: int = 0
+    fine: asyncio.Task[str] | None = None  # the careful look at the same words
+    fine_to: int = 0
 
 
 class Listener:
@@ -150,12 +154,15 @@ class Listener:
                  started: Callable[[], None] = lambda: None, heard: Callable[[str], None] = lambda text: None,
                  sentence: Callable[[str], None] = lambda text: None, noise: Callable[[], None] = lambda: None,
                  complete: Callable[[str], bool] = lambda text: False, spoken: Callable[[], str] = lambda: "",
-                 forget: Callable[[], None] = lambda: None, timing: Timing | None = None) -> None:
+                 forget: Callable[[], None] = lambda: None, careful: Callable[[bytes, str], Awaitable[str]] | None = None,
+                 literal: Callable[[], bool] = lambda: False, timing: Timing | None = None) -> None:
+        self._careful, self._literal = careful, literal  # careful: a slower recognizer that has the last word; literal: the words are to be written down
         self._score, self._recognize, self._forget = score, recognize, forget
         self._started, self._heard, self._sentence, self._noise = started, heard, sentence, noise
         self._complete, self._spoken = complete, spoken
         self.t = timing or Timing()
         self.words: list[str] = []
+        self.also = ""  # what the quick recognizer made of the sentence that is being reported, when it sounds different
         self.held = False  # the key is down: only the user ends the sentence
         self.calm = False  # waiting for the name only: a look at the beginning is enough
         self.level = -90.0  # loudness of the last frame, for the meter
@@ -178,8 +185,9 @@ class Listener:
         self._rest, self.quiet_ms, self.level, self._voiced_ms = b"", 0, -90.0, 0
         self._forget()
         if u is not None:
-            if u.job is not None:
-                u.job.cancel()
+            for job in (u.job, u.fine):
+                if job is not None:
+                    job.cancel()
             self._noise()
 
     def feed(self, pcm: bytes) -> None:
@@ -227,7 +235,13 @@ class Listener:
         words = u.known[1]
         # A cough or our own echo is dropped at once, so that a waiting task goes on.
         clear = covered and u.silence_ms >= self.t.look_ms and (not self._real(u, words) or self._complete(words))
-        limit = self.t.unfinished_ms if covered and goes_on(words) else self.t.end_ms
+        if covered and not clear and u.silence_ms >= self.t.careful_ms:
+            self._look_closely(u)
+        fine = u.fine if u.fine is not None and u.fine_to >= u.voiced_to else None
+        if fine is not None and not fine.done():
+            limit = self.t.waiting_ms  # the answer is not there yet anyway
+        else:
+            limit = self.t.unfinished_ms if covered and goes_on(fine.result() if fine is not None and not fine.cancelled() else words) else self.t.end_ms
         if clear or u.silence_ms >= limit or _ms(len(u.audio)) >= self.t.max_ms:
             self.finish()
 
@@ -237,9 +251,30 @@ class Listener:
             u.job_to = len(u.audio)
             u.job = asyncio.ensure_future(self._read(u, bytes(u.audio)))
 
+    def _look_closely(self, u: _Utterance) -> None:
+        """Start the careful recognition, unless there is nothing to gain."""
+        if self._careful is None or u.fine_to >= u.voiced_to or not self._real(u, u.known[1]) or self._complete(u.known[1]):
+            return
+        if u.fine is not None:
+            u.fine.cancel()
+        u.fine_to = len(u.audio)
+        u.fine = asyncio.ensure_future(self._read_closely(u, bytes(u.audio), u.known[1]))
+
+    async def _read_closely(self, u: _Utterance, pcm: bytes, quick: str) -> str:
+        try:
+            text = self._put_right(await self._careful(pcm, quick))  # type: ignore[misc]
+        except Exception as exc:  # noqa: BLE001 - then the quick result counts
+            print(f"[SuiSheng] Careful recognition failed: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+            return quick
+        return text if self._real(u, text) else quick
+
+    def _put_right(self, text: str) -> str:
+        text = fix_words(text.strip(), self.words)
+        return text if self._literal() else as_order(text)
+
     async def _read(self, u: _Utterance, pcm: bytes) -> None:
         try:
-            text = fix_words((await self._recognize(pcm)).strip(), self.words)
+            text = self._put_right(await self._recognize(pcm))
         except Exception as exc:  # noqa: BLE001 - one bad sentence must not end the listening
             print(f"[SuiSheng] Speech recognition failed: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
             text = ""
@@ -270,7 +305,15 @@ class Listener:
                 u.job.cancel()
         if u.known[0] < u.voiced_to:
             await self._read(u, bytes(u.audio))
-        self._sentence(u.known[1]) if self._real(u, u.known[1]) else self._noise()
+        quick = text = u.known[1]
+        if not self._real(u, quick):
+            self._noise()
+            return
+        self._look_closely(u)
+        if u.fine is not None and u.fine_to >= u.voiced_to:
+            text = await u.fine
+        self.also = quick if pinyin(quick) != pinyin(text) else ""
+        self._sentence(text)
 
 
 def _ms(length: int) -> int:
@@ -282,16 +325,31 @@ class MicError(RuntimeError):
     """With a sentence for the user."""
 
 
-def resample(pcm: bytes, src: int, dst: int = RATE) -> bytes:
-    if src == dst or len(pcm) < 4:
-        return pcm
-    x = np.frombuffer(pcm, np.int16).astype(np.float32)
-    if src > dst:  # a plain average keeps high notes from folding into speech
-        k = max(1, src // dst)
-        x = np.convolve(x, np.ones(k, np.float32) / k, "same")
-    n = max(1, round(len(x) * dst / src))
-    out = np.interp(np.arange(n) * (len(x) / n), np.arange(len(x)), x)
-    return np.clip(np.rint(out), -32768, 32767).astype(np.int16).tobytes()
+class Resampler:
+    """From the rate of the microphone to 16 kHz, block by block without a seam. High notes are taken out first, or they would fold into the speech."""
+
+    TAPS = 63
+
+    def __init__(self, src: int, dst: int = RATE) -> None:
+        self.step = src / dst
+        n = np.arange(self.TAPS) - (self.TAPS - 1) / 2
+        cut = 0.46 * min(1.0, dst / src)
+        h = 2 * cut * np.sinc(2 * cut * n) * np.hamming(self.TAPS)
+        self._h = (h / h.sum()).astype(np.float32)
+        self._tail = np.zeros(self.TAPS - 1, np.float32)
+        self._last, self._at = 0.0, 1.0  # the last filtered sample, and where the next result lies after it
+
+    def __call__(self, pcm: bytes) -> bytes:
+        x = np.frombuffer(pcm, np.int16).astype(np.float32)
+        if self.step == 1.0 or not len(x):
+            return pcm
+        x = np.concatenate((self._tail, x))
+        self._tail = x[-(self.TAPS - 1) :]
+        y = np.concatenate(([self._last], np.convolve(x, self._h, "valid")))
+        at = np.arange(self._at, len(y) - 1 + 1e-9, self.step)
+        out = np.interp(at, np.arange(len(y)), y)
+        self._at, self._last = (at[-1] + self.step if len(at) else self._at) - (len(y) - 1), float(y[-1])
+        return np.clip(np.rint(out), -32768, 32767).astype(np.int16).tobytes()
 
 
 class Microphone:
@@ -372,8 +430,10 @@ class Microphone:
             raise MicError("麦克风打不开。可能被别的软件占用，或者 Windows 的“麦克风隐私设置”里没有允许桌面应用使用")
 
     def _callback(self, rate: int) -> Callable[..., None]:
+        convert = Resampler(rate) if rate != RATE else bytes
+
         def on_block(data: Any, _frames: int, _time: Any, _status: Any) -> None:
-            self.on_audio(resample(bytes(data), rate))
+            self.on_audio(convert(bytes(data)))
 
         return on_block
 

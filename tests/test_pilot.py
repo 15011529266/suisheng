@@ -558,3 +558,49 @@ def test_previous_task_is_known():
     pilot, _ = make(k, m)
     go(run(pilot, "把标题改成日报", "再把它改回来"))
     assert "把标题改成日报（完成：标题改好了）" in m.requests[1].goal
+
+
+# ------------------------------------------------------------------ what the user means
+def test_what_was_said_is_put_into_clear_words_first():
+    k = Kit(form())
+    m = Model('goal "把标题改成日报"\nfill {标题} "日报"\ndone "改好了"', 'done "它是日报"')
+    pilot, ui = make(k, m)
+    ui.goals = []
+    ui.understood = ui.goals.append
+
+    async def both():
+        await pilot.submit("那个标题啊，给我弄成日报", source="voice")
+        await asyncio.wait_for(pilot.wait(), 20)
+        await run(pilot, "它是什么")
+
+    go(both())
+    assert ui.goals == ["把标题改成日报"] and '第一行先写 goal' in m.requests[0].now and k.control("标题").text == "日报"
+    assert "- 把标题改成日报（完成" in m.requests[1].goal  # "它" is easier to find in this than in what was said
+
+
+def test_a_goal_alone_is_not_an_answer():
+    k = Kit(form())
+    m = Model('goal "保存"', 'click {保存}\ndone "好了"', 'done "好了"')
+    pilot, ui = make(k, m)
+    go(run(pilot, "先看看标题，再把它保存了"))
+    assert "没有给出可以执行的动作" in m.requests[1].now and ui.ended[0][1] == "done" and "第一行先写 goal" not in m.requests[1].now
+
+
+def test_what_the_other_recognizer_heard_is_told():
+    m = Model('done "好"', 'done "好"')
+    pilot, _ = make(Kit(form()), m)
+    pilot.also = {"看看这个危险": "看看这个微信"}
+    go(run(pilot, "看看这个危险", "再看看"))
+    assert "另一个识别引擎听成：看看这个微信" in m.requests[0].goal and "另一个识别引擎" not in m.requests[1].goal
+
+
+@pytest.mark.parametrize("think, goal, deep", [("auto", "点击预览", False), ("auto", "先把标题改成日报，再勾选公开，最后保存", True), ("fast", "先把标题改成日报，再勾选公开，最后保存", False), ("careful", "点击预览", True)])
+def test_who_takes_the_first_look(think, goal, deep):
+    k, asked = Kit(form()), []
+    quick, strong = Model('done "好"', 'done "好"'), Model('done "好"', 'done "好"')
+    for name, one in (("quick", quick), ("strong", strong)):
+        stream = one.stream
+        one.stream = lambda request, name=name, stream=stream: (asked.append(name), stream(request))[1]
+    pilot = Pilot(k.desk, UI(), lambda: quick, strong=lambda: strong, gate=Gate(rules=k.desk.shield.rules), settings=PilotSettings(think=think))
+    go(run(pilot, goal))
+    assert asked[0] == ("strong" if deep else "quick")

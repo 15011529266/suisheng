@@ -29,6 +29,8 @@ LEVELS = {"smart": "智能", "every": "每步都问", "never": "不问"}
 HOTKEYS = {"ctrl+space": "Ctrl + 空格", "alt+space": "Alt + 空格", "ctrl+alt+space": "Ctrl + Alt + 空格", "ctrl+shift+space": "Ctrl + Shift + 空格", "f9": "F9"}
 LISTEN = {"short": "说完自动关", "wake": "叫“随声”才应", "always": "一直听"}
 WEB = {"own": "专用窗口", "daily": "日常的 Chrome", "off": "不用"}
+THINK = {"fast": "快", "auto": "自动", "careful": "仔细"}
+RECOGNIZERS = {"auto": "准", "fast": "快"}
 USES = {"both": "两边配合", "cloud": "只用云端", "local": "只用本地"}
 
 
@@ -131,6 +133,7 @@ class Settings:
     token_limit: int = 0  # per task, 0: no limit
     # working
     mode: str = "drive"
+    think: str = "auto"  # fast | auto | careful
     confirm: str = "smart"
     no_ask: list[str] = field(default_factory=list)  # what the user has said "do not ask again" to, see Gate.key
     plan_apps: list[str] = field(default_factory=list)
@@ -144,11 +147,13 @@ class Settings:
     hotkey: str = "ctrl+space"
     listen: str = "short"
     microphone: str = ""  # name of the device, "": the Windows default
-    recognizer: str = "sensevoice-small"
+    recognizer: str = "auto"  # auto: a careful recognizer has the last word where the computer is good enough for it | fast
+    slow_hearing: bool = False  # it was not
     words: list[str] = field(default_factory=list)  # names the recognizer should get right
     speak: bool = True
     voice: str = ""
     speed: float = 1.0
+    no_packs: list[str] = field(default_factory=list)  # models the user does not want to be fetched, see packs.py
     # privacy
     mask_passwords: bool = True
     mask_numbers: bool = True
@@ -265,7 +270,7 @@ class Store:
                 continue
             tool.on, tool.always = entry.get("on") is not False, _clean(entry.get("always"), {}, "")
             s.outside.append(tool)
-        for name, allowed in (("mode", MODES), ("confirm", LEVELS), ("hotkey", HOTKEYS), ("listen", LISTEN), ("use", USES), ("web", WEB)):
+        for name, allowed in (("mode", MODES), ("confirm", LEVELS), ("hotkey", HOTKEYS), ("listen", LISTEN), ("use", USES), ("web", WEB), ("think", THINK), ("recognizer", RECOGNIZERS)):
             if getattr(s, name) not in allowed:
                 setattr(s, name, getattr(Settings(), name))
         if "version" not in raw and s.mode == "plan":

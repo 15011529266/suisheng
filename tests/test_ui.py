@@ -968,3 +968,42 @@ def test_the_settings_say_which_version_there_is(ui, monkeypatch):
     assert "连不上 GitHub" in u.texts(win) and card(u) is None or "连不上" not in u.texts(card(u))
     u.app.pages["settings"].draw("voice")
     told(u, news("found"))  # the line is not there now
+
+
+def test_choosing_a_voice_and_seeing_how_far_the_download_is(ui, monkeypatch):
+    from skydive_agent.app.packs import Fetch
+
+    u = ui()
+    e, called = u.prog.engine, []
+    monkeypatch.setattr(e, "no_ear", lambda: "")
+    for name in ("fetch", "fetch_stop", "try_voice", "hear_again"):
+        monkeypatch.setattr(e, name, lambda *a, name=name: called.append((name, *a)))
+    e.fetches = {"funasr-nano": Fetch("loading", 300_000_000, 750_000_000), "kokoro": Fetch("failed", 0, 390_000_000, "网络不通")}
+    u.app.open("settings", "voice")
+    page = u.app.pages["settings"]
+    assert "正在下载 40%（共 750 MB）" in u.texts(page.win) and "网络不通。现在用的是 Windows 自带的声音" in u.texts(page.win)
+    u.click("停下", page.win)
+    u.click("再试一次", page.win)
+    u.click("试听", page.win)
+    u.until(lambda: len(called) == 3)
+    assert called == [("fetch_stop", "funasr-nano"), ("fetch", "kokoro", True), ("try_voice", "")]
+    e.fetches["funasr-nano"] = Fetch("ready")
+    e.emit("packs")
+    u.until(lambda: "已经下载好，正在用" in u.texts(page.win))
+    monkeypatch.setattr(e, "no_ear", lambda: "slow")
+    u.app.on_packs()
+    u.click("再试一次", page.win) if "太慢" in u.texts(page.win) else pytest.fail("not said")
+    page.draw("work")
+    u.click("仔细", page.win)
+    u.until(lambda: e.pilot.settings.think == "careful")
+    page.draw("voice")
+    u.click("快", page.win)
+    u.until(lambda: e.settings.recognizer == "fast")
+    assert "正在用" not in u.texts(page.win)
+
+
+def test_what_was_understood_is_seen_for_a_moment(ui):
+    u = ui()
+    u.app.on_understood("把标题改成日报")
+    u.root.update()
+    assert "明白：把标题改成日报" in u.texts()

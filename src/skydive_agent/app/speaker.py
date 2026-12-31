@@ -84,6 +84,29 @@ def _engine() -> Any:
     return Player()
 
 
+class Voices:
+    """The natural voices where they are there, the ones of Windows otherwise."""
+
+    def __init__(self, natural: Any, windows: Any) -> None:
+        self._natural, self._windows = natural, windows
+        self._now = natural
+
+    def voices(self) -> list[tuple[str, bool]]:
+        return self._windows.voices()
+
+    def start(self, text: str, voice: str, speed: float) -> None:
+        self._now.stop()
+        ours = voice == "" or self._natural.has(voice)
+        self._now = self._natural if ours and self._natural.pick(voice) else self._windows
+        self._now.start(text, "" if ours and self._now is self._windows else voice, speed)
+
+    def busy(self) -> bool:
+        return self._now.busy()
+
+    def stop(self) -> None:
+        self._now.stop()
+
+
 def chime() -> None:
     """Two short soft notes: "I am listening". Takes as long as they do, so it runs on a thread of its own."""
     if sys.platform != "win32":

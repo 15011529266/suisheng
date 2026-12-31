@@ -20,7 +20,7 @@ from skydive_agent.app.engine import Engine, Parts
 from skydive_agent.app.log import LogFile, clean
 from skydive_agent.app.settings import Settings, Store, VendorChoice
 from skydive_agent.app.speaker import Speaker
-from skydive_agent.app.voice import FRAME, FRAME_MS, Listener, MicError, Microphone, called, fix_words, goes_on, is_echo, is_noise, lesson, resample
+from skydive_agent.app.voice import FRAME, FRAME_MS, Listener, MicError, Microphone, called, fix_words, goes_on, is_echo, is_noise, lesson, Resampler
 from skydive_agent.llm.errors import ModelError
 
 
@@ -94,9 +94,10 @@ def test_a_broken_file_is_put_aside(tmp_path, text):
 def test_wrong_values_fall_back_one_by_one(tmp_path):
     (tmp_path / "suisheng.json").write_text(json.dumps({
         "vendor": "nobody", "mode": "wild", "confirm": 7, "hotkey": "a", "speed": 99, "folders": "桌面", "blocked": ["x", 3], "bar_pos": ["1", 2], "speak": "yes",
-        "search": "必应", "chats": {"qq.exe": 1, "tim.exe": "allow"}, "vendors": {"qwen": {"model": 5, "key": 9}, "x": {}, "kimi": "?"}, "new_in_the_future": 1}))
+        "search": "必应", "recognizer": "sensevoice-small", "think": 3, "chats": {"qq.exe": 1, "tim.exe": "allow"}, "vendors": {"qwen": {"model": 5, "key": 9}, "x": {}, "kimi": "?"}, "new_in_the_future": 1}))
     s = Store(tmp_path, Box()).load()
     assert (s.vendor, s.mode, s.confirm, s.hotkey, s.speed, s.folders, s.blocked, s.bar_pos) == ("", "drive", "smart", "ctrl+space", 2.0, ["桌面", "下载", "文档"], ["x"], [2])
+    assert (s.recognizer, s.think) == ("auto", "auto")  # the recognizer had another name until 0.4
     assert s.speak is True and s.search == "必应" and s.chats == {"tim.exe": "allow"} and list(s.vendors) == ["qwen"] and s.model() is None
 
 
@@ -233,9 +234,14 @@ def test_resampling_keeps_the_length_and_the_tone():
 
     for rate in (48000, 44100, 24000, 8000):
         t = np.arange(rate) / rate
-        out = np.frombuffer(resample((np.sin(2 * np.pi * 440 * t) * 9000).astype(np.int16).tobytes(), rate), np.int16)
-        assert abs(len(out) - 16000) <= 1
-        assert abs(int(np.abs(np.fft.rfft(out)).argmax()) - 440) <= 1 and 5500 < np.abs(out).max() < 9100
+        tone, convert = (np.sin(2 * np.pi * 440 * t) * 9000).astype(np.int16), Resampler(rate)
+        out = np.frombuffer(b"".join(convert(tone[i : i + rate * 32 // 1000].tobytes()) for i in range(0, rate, rate * 32 // 1000)), np.int16)
+        assert abs(len(out) - 16000) <= 2
+        spectrum = np.abs(np.fft.rfft(out[200:-200] * np.hanning(len(out) - 400)))
+        spectrum[: 440 + 40][spectrum[: 440 + 40].argmax() - 6 : spectrum[: 440 + 40].argmax() + 7], peak = 0, spectrum.max()
+        assert 8500 < np.abs(out[200:]).max() < 9300 and spectrum.max() < peak / (300 if rate > 16000 else 100), rate  # one tone, and no clicks where two blocks meet
+        high = Resampler(rate)((np.sin(2 * np.pi * (rate / 2 - 4000) * t) * 9000).astype(np.int16).tobytes())
+        assert rate < 40000 or np.abs(np.frombuffer(high, np.int16)[200:]).max() < 100  # what does not fit must not come back as another tone
 
 
 # ------------------------------------------------------------------ the device

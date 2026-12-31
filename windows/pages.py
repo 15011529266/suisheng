@@ -28,7 +28,8 @@ from skydive_agent.actions.desk import APP_NAMES
 from skydive_agent.app import startup
 from skydive_agent.app.update import PAGE
 from skydive_agent.app.version import VERSION
-from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, USES, WEB, Settings, VendorChoice
+from skydive_agent.app.natural import VOICES
+from skydive_agent.app.settings import HOTKEYS, LEVELS, LISTEN, MODES, RECOGNIZERS, THINK, USES, WEB, Settings, VendorChoice
 from skydive_agent.llm.catalog import VENDORS, ModelSettings
 from skydive_agent.llm.ollama import CHOICES, recommend, video_memory_gb
 from skydive_agent.safety.gate import LASTING
@@ -398,7 +399,12 @@ class SettingsPage(Page):
     # ------------------------------------------------------------------ voice
     def _voice(self) -> None:
         look, s = self.look, self.s
+        self._lines: list[tuple[tk.Frame, str]] = []
         panel = self.section("听")
+        look.segmented(self.row(panel, "识别", {"auto": "更能听懂口语和软件名，说完多等半秒左右", "fast": "说完马上就有字，口语和软件名容易听错"}[s.recognizer]),
+                       list(RECOGNIZERS.items()), s.recognizer, lambda v: (self.put(recognizer=v), self.draw())).pack()
+        if s.recognizer == "auto":
+            self._pack_line(panel, "funasr-nano")
         look.dropdown(self.row(panel, "热键", "短按开关麦克风，按住说话、松开就发"), list(HOTKEYS.items()), s.hotkey, lambda v: self.put(hotkey=v)).pack()
         look.segmented(self.row(panel, "麦克风什么时候开", {"short": "按热键打开，没人说话 8 秒后自动关掉", "wake": "先叫一声“随声”，再说要做什么", "always": "按热键打开，再按一次才关"}[s.listen]),
                        list(LISTEN.items()), s.listen, lambda v: (self.put(listen=v), self.draw())).pack()
@@ -412,10 +418,44 @@ class SettingsPage(Page):
         look.label(panel, "语音识别在这台电脑上完成，录音不会上传，也不会保存。", 12, "faint").pack(anchor="w", pady=(0, look.sp(8)))
         panel = self.section("读")
         look.switch(self.row(panel, "把回答读出来", "只在你用语音下指令时读", room=480), s.speak, lambda on: self.put(speak=on)).pack()
-        voices = [("", "自动"), *((v, v) for v in self.engine.speaker.voices)]
-        look.dropdown(self.row(panel, "声音"), voices if s.voice in dict(voices) else [*voices, (s.voice, s.voice)], s.voice, lambda v: self.put(voice=v), width=280).pack()
+        voices = [("", "自动"), *VOICES, *((v, f"{v}（Windows 自带）") for v in self.engine.speaker.voices)]
+        place = self.row(panel, "声音", "选一个，点“试听”")
+        look.button(place, "试听", lambda: self.engine.call(self.engine.try_voice, self.s.voice)).pack(side="right", padx=(look.sp(8), 0))
+        look.dropdown(place, voices if s.voice in dict(voices) else [*voices, (s.voice, s.voice)], s.voice, lambda v: (self.put(voice=v), self.draw()), width=280).pack(side="right")
+        if (pack := self.engine.pack_of(s.voice)) and s.speak:
+            self._pack_line(panel, pack)
         speeds = [("0.8", "慢一点"), ("1.0", "正常"), ("1.25", "快一点"), ("1.5", "很快")]
         look.segmented(self.row(panel, "语速"), speeds, str(s.speed), lambda v: (self.put(speed=float(v)), self.draw())).pack()
+
+    def _pack_line(self, panel: tk.Frame, pack: str) -> None:
+        place = self.look.frame(panel)
+        place.pack(fill="x", pady=(0, self.look.sp(9)))
+        self._lines.append((place, pack))
+        self.packs_changed()
+
+    def packs_changed(self) -> None:
+        """How far the larger models are, also while the page is open."""
+        if self.tab != "voice":
+            return
+        look, sp, e = self.look, self.look.sp, self.engine
+        for place, pack in self._lines:
+            if not place.winfo_exists():
+                continue
+            lk.clear(place)
+            f, ear = e.fetches.get(pack), pack == "funasr-nano"
+            kind, size = (f.kind, f.size / 1e6) if f is not None else ("none", 0)
+            now = "现在用的是快的识别" if ear else "现在用的是 Windows 自带的声音"
+            fetch, stop = (lambda pack=pack: e.call(e.fetch, pack, True)), (lambda pack=pack: e.call(e.fetch_stop, pack))
+            text, color, button, do = {
+                "ready": ("已经下载好，正在用", "green", "", None), "waiting": (f"准备下载（{size:.0f} MB）。{now}", "faint", "先不下", stop),
+                "loading": (f"正在下载 {100 * f.done // max(1, f.size) if f else 0}%（共 {size:.0f} MB）。{now}", "accent", "停下", stop),
+                "failed": (f"{f.text if f else ''}。{now}", "amber", "再试一次", fetch), "off": (f"停下了，没有下载（{size:.0f} MB）。{now}", "faint", "接着下载", fetch)}.get(
+                    kind, (f"要先下载 {size:.0f} MB。{now}", "faint", "下载", fetch))
+            if ear and (why := e.no_ear()):
+                text, color, button, do = ("这台电脑内存不到 8 GB，用不了，所以还是用快的", "amber", "", None) if why == "memory" else ("这台电脑跑起来太慢，已经换回快的", "amber", "再试一次", lambda: e.call(e.hear_again))
+            if button:
+                look.button(place, button, do, "link", size=12, height=24).pack(side="right")
+            look.label(place, text, 12, color, width=sp(440)).pack(side="left", anchor="w")
 
     # ------------------------------------------------------------------ operating
     def _work(self) -> None:
@@ -423,6 +463,8 @@ class SettingsPage(Page):
         panel = self.section("怎么操作")
         look.segmented(self.row(panel, "模式", "也可以在悬浮条上切换，或直接说“切到引导模式”"), list(MODES.items()), s.mode, lambda v: (self.put(mode=v), self.draw())).pack()
         look.segmented(self.row(panel, "先问再做", "智能：发送、提交、付款、删除之前问一次。不问：只剩付款、删除和系统命令会问"), list(LEVELS.items()), s.confirm, lambda v: (self.put(confirm=v), self.draw())).pack()
+        look.segmented(self.row(panel, "动手前想多久", {"fast": "马上就动手，复杂的话容易理解错", "auto": "简单的马上做，复杂的先想清楚", "careful": "每次都先想清楚，慢几秒"}[s.think]),
+                       list(THINK.items()), s.think, lambda v: (self.put(think=v), self.draw())).pack()
         if s.no_ask:
             place = self.row(panel, "已经不再问的", "在卡片上选过“以后都不问”", below=True)
             for key in s.no_ask:
@@ -695,6 +737,8 @@ class HistoryPage(Page):
         look.label(head, word, 12, color, bold=True).pack(side="right", padx=(sp(10), 0))
         look.label(head, _when(e.ts), 12, "faint").pack(side="right", padx=(sp(10), 0))
         look.label(head, e.title, 14, bold=True, width=sp(400), lines=3).pack(side="left")
+        if e.meant and e.meant != e.title:
+            look.label(panel, f"理解成：{e.meant}", 12, "faint", width=sp(550), lines=2).pack(anchor="w", pady=(sp(1), 0))
         if e.note:
             look.label(panel, e.note, 13, "soft", width=sp(550), lines=6).pack(anchor="w", pady=(sp(2), 0))
         foot = look.frame(panel)

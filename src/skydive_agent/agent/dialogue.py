@@ -35,8 +35,18 @@ annotate circle @12 "说明"    在屏幕上圈出来给用户看。同类：arr
 say "……"                      对用户说一两句话
 ask "……"                      缺少必要信息时问用户，然后停下等回答
 note "……"                     记下后面要用的内容。旧截图不会保留
+goal "……"                     用一句话写清楚用户要的结果
 done "……"                     目标已经达成，告诉用户结果
 fail "……"                     确实做不到，说明原因
+
+听懂用户
+用户多半是用嘴说的，会有口头语、省略、说到一半改口，还会有听错的字。先想清楚他要的结果，再动手。
+- 说的是感觉，就去解决它：太亮了=调低亮度，太吵了=调低音量，字太小=放大（press ctrl+=），碍事、弄没了=最小化窗口（tool window {"do":"min"}），不要关掉它。
+- “不对”“刚才那个不要了”=撤销（press ctrl+z），“回去”“刚才那一页”=返回，“关了吧”=关掉当前窗口（tool window {"do":"close"}）。
+- “这个”“它”“那个网页”指当前窗口里的内容或上一个任务里的东西，“第二个”按屏幕上的顺序数。
+- 字不通时按读音还原：大开=打开，切换道=切换到，危险=微信。软件名以电脑上有的为准。
+- 想听歌、想看视频、想写东西，就打开合适的软件或网页，一直做到能听、能看、能写。
+有八九分把握就直接做，做错了可以退回来。几种意思差别很大时才用 ask，一句话问清。
 
 规则
 1. 能用编号就用编号。目标没有编号时才用坐标，并写出它的名字，如 click 640 360 "设置图标"。{coords}
@@ -47,7 +57,7 @@ fail "……"                     确实做不到，说明原因
 6. 涂黑的地方是用户的隐私，不要猜。[卡号1] 这样的占位可以原样输入，本机会换成真值。
 7. 只做用户要求的事，始终围着目标做。发送、付款、删除之类的动作照常给出，本机会先请用户确认。
    点错了，或者跳到了和目标无关的窗口、网页，先退回来（返回、关掉它、切回原来的窗口），再换一种办法，不要顺着错的地方做下去。
-8. 目标达成就输出 done。只是提问或闲聊时，直接用 done 回答。"""
+8. 目标达成就输出 done。只是提问或闲聊时，直接用 done 回答，日期和时间就在目标的上面。"""
 
 COORDS_PIXEL = "坐标是最后一张图上的像素位置。"
 COORDS_THOUSAND = "坐标是最后一张图上的相对位置，左上角 0 0，右下角 1000 1000。"
@@ -59,7 +69,8 @@ plan "点击 | 搜索框 | "
 plan "输入 | 搜索框 | 张三"
 plan "按键 |  | enter"
 步骤可以超过 5 行。用户同意后你再执行。"""
-SPOKEN = "（这句话是语音识别出来的，可能有同音字的错误，按读音和上下文理解。实在看不懂就用 ask 问，不要猜着乱做。）"
+SPOKEN = "（这句话是语音识别出来的，可能有同音字的错误，按读音和上下文理解。）"
+FIRST = '第一行先写 goal "……"：把用户的话整理成一句明确的目标，去掉口头语，改正听错的字，“这个”“那个”换成具体的东西。从第二行起写动作。'
 WEEKDAYS = "一二三四五六日"
 VIEW_STEPS = 4  # the step that brought it counts too
 MAX_TOKENS = 8192  # room for a long text to type
@@ -118,6 +129,9 @@ class Dialogue:
     fresh: list[str] = field(default_factory=list)  # not yet seen by the model
     spoken: bool = False  # the goal came through the microphone
     begun: tuple[str, ...] = ()  # what this computer has done of it already
+    also: str = ""  # what another recognizer heard
+    near: tuple[str, ...] = ()  # names on this computer that sound like a part of the goal
+    programs: tuple[str, ...] = ()  # what is installed, when the goal is about a program
     heard: list[str] = field(default_factory=list)  # said in between, perhaps heard wrong: never more important than the goal
     heard_now: list[str] = field(default_factory=list)
     again: bool = False  # the user has said the goal once more
@@ -133,6 +147,12 @@ class Dialogue:
         if self.past:
             lines.append("之前的任务（只用来理解“它”“刚才那个”）：\n" + "\n".join(f"- {p}" for p in self.past))
         lines.append(f"用户的目标：{self.goal}{SPOKEN if self.spoken else ''}")
+        if self.also:
+            lines.append(f"同一句话，另一个识别引擎听成：{self.also}")
+        if self.near:
+            lines.append(f"和其中某个词读音很像的软件名：{'、'.join(self.near)}")
+        if self.programs:
+            lines.append(f"电脑上装了：{'、'.join(self.programs)}")
         if self.begun:
             lines.append(f"其中这些本机已经做完了，不要重复：{'；'.join(self.begun)}。从下一步接着做。")
         return "\n".join(lines)
@@ -237,4 +257,4 @@ def system_prompt(*, normalized: bool = False, tools: str = "", team: bool = Fal
     return f"{text}\n\n可用的工具\n{tools}" if tools else text
 
 
-__all__ = ["Dialogue", "GUIDE_RULE", "PLAN_RULE", "Request", "Turn", "describe_view", "replace", "system_prompt"]
+__all__ = ["Dialogue", "FIRST", "GUIDE_RULE", "PLAN_RULE", "Request", "Turn", "describe_view", "replace", "system_prompt"]

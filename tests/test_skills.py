@@ -656,3 +656,34 @@ def test_program_lookup(tmp_path):
     assert p.find("vscode").app.name == "Visual Studio Code" and p.find("网易云").app.name == "网易云音乐" and p.find("计算器").app.target == "calc.exe"
     assert p.find("产品介绍").window.hwnd == 70 if p.find("产品介绍") else True  # a page title is not a program
     assert p.find("不存在的软件") is None and p.find("") is None
+
+
+def test_the_newest_download_is_shown(tmp_path):
+    import os
+
+    b = Bench(tmp_path, notepad())
+    assert "没有文件" in b.say("我找不到我刚下载的那个文件了")[1]
+    folder = b.files("Downloads", "旧的.pdf", "周报.docx", "电影.mp4.crdownload")
+    for age, name in ((300, "旧的.pdf"), (100, "周报.docx")):
+        os.utime(folder / name, (0, 0))
+    seen = b.skills._newest()
+    assert seen is not None and seen.suffix != ".crdownload"
+    shown = []
+    b.system.reveal = shown.append
+    assert b.say("刚才下载的东西在哪") == ("done", f"最近下载的是 {seen.name}") and shown == [str(seen)] and b.asked_model == 0
+
+
+def test_the_model_can_open_a_page_of_the_settings(tmp_path):
+    b = Bench(tmp_path, notepad(), model=Model('tool settings {"page":"蓝牙"}\ndone "打开了"', 'done "打开了"'))
+    started = []
+    b.system.start = started.append
+    assert b.say("我想把耳机连上，你帮我弄到那个地方去")[0] == "done" and started == ["ms-settings:bluetooth"]
+
+
+def test_the_model_is_told_which_programs_may_be_meant(tmp_path):
+    b = Bench(tmp_path, notepad(), model=Model('done "好"', 'done "好"', 'done "好"'))
+    b.skills.programs.names = lambda: ["剪映专业版", "网易云音乐", "钉钉"]
+    b.say("把丁丁里的消息整理一下", "打开那个剪视频的软件看看", "把标题改短一点")
+    a, c, d = (r.goal for r in b.model.requests)
+    assert "读音很像的软件名：钉钉" in a and "电脑上装了" not in a
+    assert "电脑上装了：剪映专业版、网易云音乐、钉钉" in c and "软件名" not in d and "电脑上装了" not in d

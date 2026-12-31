@@ -185,3 +185,17 @@ def test_bad_line_is_reported_not_swallowed():
     parser = StepParser()
     events = parser.feed("click somewhere\n") + parser.flush()
     assert [(e.kind, e.text) for e in events] == [("bad", "click somewhere")]
+
+
+@pytest.mark.parametrize("line, args", [
+    ('folder "下载"', {"name": "folder", "params": {"name": "下载"}}), ("tool folder 下载", {"name": "folder", "params": {"name": "下载"}}), ('settings "蓝牙"', {"name": "settings", "params": {"page": "蓝牙"}}),
+    ("close_window", {"name": "window", "params": {"do": "close"}}), ("minimize_window", {"name": "window", "params": {"do": "min"}}), ('tool window {"do":"max"}', {"name": "window", "params": {"do": "max"}}),
+])
+def test_a_tool_written_like_a_verb(line, args):
+    cmd = parse_steps(line)[0]
+    assert cmd.verb == "tool" and {k: cmd.args[k] for k in args} == args
+
+
+def test_the_goal_is_a_line_that_does_not_count():
+    steps = parse_steps('goal "打开微信"\n' + "\n".join(f"click @{i}" for i in range(1, 6)))
+    assert steps[0].verb == "goal" and steps[0].args["text"] == "打开微信" and [s.verb for s in steps][1:] == ["click"] * 5

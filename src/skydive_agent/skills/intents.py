@@ -23,9 +23,9 @@ class Intent:
 
 
 _LEAD = re.compile(
-    r"^(?:(?:嗯+|啊+|呃+|那个|好的?|喂|嘿|哎|随声)[，,。 ]*)*"
-    r"(?:(?:请|麻烦|劳驾)(?:你)?|(?:你)?(?:能不能|能否|可不可以|可以)|(?:帮|替)(?:我|忙)|帮忙|给我(?=打开|启动|关|放|调|切|把|截|点一?下)|我(?:想要?|要)|现在|please|could you|can you)?[，, ]*"
-    r"(?:帮我|给我(?=打开|启动|关|放|调|切|把|截|点一?下))?\s*", re.I)
+    r"^(?:(?:嗯+|啊+|呃+|额+|那个(?:什么|啥)?(?=[，, ]|你|帮|把|给我)|就是说?(?=[，, ]|你|帮|把)|好的?|行|喂|嘿|哎呀?|来|随声|你看)[，,。 ]*)*"
+    r"(?:(?:请|麻烦|劳驾)(?:你)?|(?:你)?(?:能不能|能否|可不可以|可以)|你?(?:先|再|就|赶紧|赶快|快)?(?:帮|替)(?:我|忙)|帮忙|给我(?=打开|启动|关|放|调|切|把|截|点一?下)|我(?:想要?|要)|现在|please|could you|can you)?[，, ]*"
+    r"(?:你?帮我|给我(?=打开|启动|关|放|调|切|把|截|点一?下))?\s*", re.I)
 _TAIL = re.compile(r"(?:[，, ]*(?:一下|吧|啊|呀|哈|哦|呢|了|好吗|可以吗|行吗|好不好|谢谢你?|拜托|please|thanks|thank you))*[\s。.!！?？~～，,]*$", re.I)
 _NUM = r"((?:百分之)?[0-9０-９零〇一二两三四五六七八九十百半]+)\s*(?:[%％度格]|percent)?"
 
@@ -57,6 +57,29 @@ _EN_VOLUME = _full(rf"(?:set )?(?:the )?volume (?:to |at )?{_NUM}")
 _EN_BRIGHT = _full(rf"(?:set )?(?:the )?brightness (?:to |at )?{_NUM}")
 _MUTE = _full(r"(?:系统|电脑)?静音|(?:把)?(?:电脑|系统)?(?:的)?声音(?:关|关掉|关闭|关了)|关(?:闭|掉|了)?(?:电脑|系统)?(?:的)?声音|别出声|mute")
 _UNMUTE = _full(r"(?:取消|解除|关闭)静音|(?:恢复|打开|开启)(?:电脑|系统)?(?:的)?声音|(?:把)?声音(?:打开|恢复)|unmute")
+
+# ------------------------------------------------------------------ what people say when something bothers them
+_SO = r"(?:(?:这个?|那个?|现在|电脑|屏幕|声音|音乐|它)[，, ]*)*(?:也|实在|真的?)?"
+_WHY = r"(?:[，,。 ]*(?:我)?(?:都|有点|好|很|太|快)*(?:刺眼睛?|晃眼|眼睛(?:都)?(?:疼|难受|花了?)|看不清楚?|看不见|听不清楚?|听不见|难受|受不了)了?)?"
+_FELT: tuple[tuple[re.Pattern[str], Intent], ...] = (
+    (_full(rf"{_SO}(?:太|好|有点)(?:亮|刺眼睛?|晃眼)了?{_WHY}"), Intent("brightness", "change", -20)),
+    (_full(rf"{_SO}(?:太|好|有点)(?:暗|黑)了?{_WHY}"), Intent("brightness", "change", 20)),
+    (_full(rf"{_SO}(?:太|好|有点)(?:吵|响|大声)了?{_WHY}|声音(?:太|有点)大了?{_WHY}"), Intent("volume", "change", -20)),
+    (_full(rf"{_SO}(?:太|好|有点)小声了?{_WHY}|声音(?:太|有点)小了?{_WHY}|(?:我)?(?:听不见|听不清楚?)(?:声音)?"), Intent("volume", "change", 20)),
+    (_full(r"(?:我)?不(?:要|想听)(?:这个|那个)?声音了?|(?:别|不要)(?:响|吵)了?|把(?:这个|那个)?声音(?:给我)?(?:关|停|弄没|去掉)(?:了|掉)?"), Intent("mute", "on")),
+    (_full(r"(?:把)?(?:这个?|当前|它|那个)?(?:窗口|界面|页面)?(?:太)?(?:碍事|挡着?(?:我)?(?:了|住了)?|碍眼)(?:[，, ]*(?:给我|把它|帮我)*(?:弄没|弄走|收起来|藏起来|拿开|放下去|最小化)(?:吧|了)?)?"
+           r"|(?:把)?(?:这个?|当前|它)(?:窗口|界面|页面|软件)?(?:给我)?(?:收起来|藏起来|弄小|缩下去|放下去|缩到下面(?:去)?)"), Intent("window", "min")),
+    (_full(r"(?:回到?|切到?|切换到)?(?:上一?个|前一个|刚才(?:的|那个)?)(?:窗口|界面|软件)"), Intent("window", "switch")),
+    (_full(r"(?:撤回|撤销|撤消|取消|退回)(?:刚才|刚刚)?(?:的)?(?:那个?)?(?:上一?|一)?(?:步|操作|步操作)|(?:退|回)(?:回|到|回到)?上一?步|(?:不对[，, ]*)+(?:撤回|撤销|退回去)"), Intent("keys", "ctrl+z")),
+    (_full(r"(?:把)?(?:这|选中的?|选的)(?:个|段|一段|些|几个|句|一句)?(?:字|话|文字|内容|东西|部分)?(?:给我)?(?:复制|拷贝)(?:下来|起来)?"), Intent("keys", "ctrl+c")),
+    (_full(r"(?:把)?(?:它|刚才(?:复制)?的|复制的(?:东西|内容)?)?(?:给我)?(?:粘贴?|贴)(?:到|在)?(?:这里?儿?|进来|进去|上去|上|过来)"), Intent("keys", "ctrl+v")),
+    (_full(r"(?:把)?(?:这个|它|当前)?(?:文件|文档|表格)?(?:给我)?(?:保存|存)(?:下来|好|起来|上)?"), Intent("keys", "ctrl+s")),
+    (_full(rf"(?:这个?|网页|页面|上面)?(?:的)?字(?:体)?(?:太|有点|好)小了?{_WHY}|(?:把)?(?:网页|页面)(?:的)?字(?:体)?(?:给我)?(?:弄|调|放)?大(?:一?点儿?|一?些)?"), Intent("browser", "ctrl++")),
+    (_full(rf"(?:这个?|网页|页面|上面)?(?:的)?字(?:体)?(?:太|有点|好)大了?{_WHY}|(?:把)?(?:网页|页面)(?:的)?字(?:体)?(?:给我)?(?:弄|调|放)?小(?:一?点儿?|一?些)?"), Intent("browser", "ctrl+-")),
+    (_full(r"(?:回|返回|回到|退回)(?:到)?(?:刚才|刚刚|之前|前面)(?:的)?(?:那)?(?:一)?(?:页|个?页面|个?网页)"), Intent("browser", "alt+left")),
+    (_full(r"(?:切换?|换)(?:一)?(?:下|个)?输入法"), Intent("keys", "win+space")),
+    (_full(r"(?:我)?(?:找不到|找不着|找一?下?|找找|看看?|打开)?(?:我)?(?:刚刚?|刚才|最近)(?:才)?下载?(?:好|完|下来)?的(?:那个?|这个?|一个)?(?:文件|东西|软件|图片|文档|视频|安装包)?(?:了|(?:放|存|跑|去|下)?(?:在|到)?(?:哪里?|哪儿|什么地方|哪个文件夹)(?:去)?了?)?"), Intent("newest")),
+)
 
 # ------------------------------------------------------------------ fixed phrases
 _PHRASES: tuple[tuple[re.Pattern[str], Intent], ...] = tuple((_full(p), i) for p, i in (
@@ -100,6 +123,7 @@ _PHRASES: tuple[tuple[re.Pattern[str], Intent], ...] = tuple((_full(p), i) for p
 ))
 
 _SCROLL = (
+    (_full(r"(?:(?:把)?(?:这个|那个|当前)?(?:网页|页面|屏幕|文档)?(?:再)?(?:往|向|朝)(上|下|左|右)(?:面|边)?(?:一?点儿?|(?:拉|翻|滑|滚|划|移)(?:一)?(?:拉|翻|滑|滚|划|移)?(?:一?点儿?|一?下)?))(?:[，, ]*(?:我)?(?:要|想)?看(?:一下|看)?(?:上|下|左|右)(?:面|边)的?(?:内容)?)?|(?:我)?(?:要|想)?(?:看看?|继续看)(上|下)(?:面|边)(?:的)?(?:内容)?"), 3),
     (_full(r"(?:往|向|朝)?(上|下|左|右)(?:滚动?|翻|滑动?|拉|划)(?:动)?(?:一?点儿?|一些|几行|屏幕|页面|网页)?|(?:页面|屏幕|网页)(?:往|向)?(上|下|左|右)(?:滚动?|翻|滑动?|拉|移)?(?:一?点儿?|一些)?|scroll (up|down|left|right)"), 3),
     (_full(r"(?:往|向)?(上|下)(?:翻|滚)(?:动)?(?:一|整)?(?:页|屏)|翻到?(上|下)一?页|page (up|down)"), 8),
 )
@@ -122,6 +146,7 @@ SETTINGS: dict[str, str] = {  # https://learn.microsoft.com/windows/apps/develop
     "windows更新": "windowsupdate", "恢复": "recovery", "激活": "activation", "疑难解答": "troubleshoot", "辅助功能": "easeofaccess-display", "放大镜": "easeofaccess-magnifier", "游戏模式": "gaming-gamemode",
 }
 _SETTINGS = _full(r"(?:打开|进入|去|到|调出|显示|open)?\s*(?:系统|电脑|windows)?(?:的)?\s*(.{1,8}?)\s*(?:的)?(?:设置|settings)(?:页面?|界面|面板|选项)?")
+_IN_SETTINGS = _full(r"(?:打开|进入|去|到|看看?)?\s*(?:系统|电脑|windows)?设置(?:里面?|中|上)?(?:的)?\s*(.{1,8}?)(?:设置|选项|页面?)?")
 _SWITCHES = _full(r"(?:打开|开启|开|连接|连上?|关闭|关掉|关)(?:电脑|系统)?(?:的)?(蓝牙|wi-?fi|wlan|无线网?络?|飞行模式|夜间模式|护眼模式|移动热点|热点|免打扰|勿扰模式|专注助手|省电模式)")
 
 FOLDERS = {"下载": "下载", "桌面": "桌面", "文档": "文档", "我的文档": "文档", "图片": "图片", "照片": "图片", "视频": "视频", "音乐": "音乐", "截图": "截图", "屏幕截图": "截图", "回收站": "回收站",
@@ -235,11 +260,16 @@ def parse(text: str, *, voice: bool = False) -> Intent | None:
             return Intent("chat", who, more=_as_said(what) if voice else what)
     if "\n" in raw or len(raw) > 240:
         return None
+    if m := _TOOK_BACK.fullmatch(body):  # "打开微信，不对，打开QQ"
+        return parse(m.group(1), voice=voice)
     s = _TAIL.sub("", body).strip() or body.strip()
     for cand in dict.fromkeys((s, body.strip(" 。.!！?？~～，,"))):
         if hit := _match(cand):
             return hit
     return None
+
+
+_TOOK_BACK = _full(r".{2,30}?[，,。 ]+(?:哦|啊|呃|额)?[，, ]*(?:不对|不是|错了|说错了|我说错了|我是说|我的意思是)[，,。 ]+(.{2,60})")
 
 
 def _match(s: str) -> Intent | None:
@@ -250,7 +280,7 @@ def _match(s: str) -> Intent | None:
         return Intent("mute", "off")
     if _MUTE.fullmatch(s):
         return Intent("mute", "on")
-    for rx, intent in _PHRASES:
+    for rx, intent in (*_PHRASES, *_FELT):
         if rx.fullmatch(s):
             return intent
     if m := _SCROLL_END.fullmatch(s):
@@ -265,6 +295,8 @@ def _match(s: str) -> Intent | None:
         page = SETTINGS.get(m.group(1).lower().replace("-", "").replace(" ", ""))
         if page:
             return Intent("settings", page, more=m.group(1))
+    if (m := _IN_SETTINGS.fullmatch(s)) and (page := SETTINGS.get(m.group(1).lower().replace("-", "").replace(" ", ""))):
+        return Intent("settings", page, more=m.group(1))
     if _CLOCK.fullmatch(s) or _DATE.fullmatch(s):
         return Intent("clock", "date" if _DATE.fullmatch(s) else "time")
     if m := _BROWSE.fullmatch(s):
@@ -323,6 +355,7 @@ _NOT_YET = re.compile(r"^(?:不|别|没|算了|等|如果|要是|除了|但|而|
 _LINKS = frozenset({"open", "close", "url", "folder", "settings", "search", "keys", "browser", "window", "volume", "brightness", "mute", "media", "scroll", "click", "type", "chat", "screenshot"})
 _LOOK_THERE = re.compile(r"^(?:搜索?|查(?:找|询)?|找)(?:一下|一搜|一查)?[：:，, ]*(.{1,200}?)[。.!！?？]*$")
 _AFTER_TEXT = frozenset({"keys", "click"})
+_FEELINGS = frozenset({"volume", "brightness", "mute", "scroll", "window"})
 MOST_LINKS = 8
 
 
@@ -338,11 +371,15 @@ def chain(text: str, *, voice: bool = False) -> Chain | None:
     if not raw or len(raw) > 600 or "\n" in raw:
         return None
     rest, steps, one = _LEAD.sub("", raw, count=1) or raw, [], False
+    if any(rx.fullmatch(_TAIL.sub("", rest).strip()) for rx, _ in (*_FELT, *_SCROLL)):
+        return None  # one wish and the reason for it
     while rest and len(steps) < MOST_LINKS:
         cut = _first(rest, voice, started=bool(steps))
         if cut is None:
             last = parse(rest, voice=voice)
-            if last is not None and last.kind in _LINKS and not (last.kind in ("type", "open") and steps and _open_end(rest)):
+            if last is not None and steps and last.kind == steps[-1][1].kind and last.kind in _FEELINGS and any(rx.fullmatch(_TAIL.sub("", rest).strip()) for rx, _ in (*_FELT, *_SCROLL)):
+                one, rest = True, ""  # "把声音弄小点，太吵了"
+            elif last is not None and last.kind in _LINKS and not (last.kind in ("type", "open") and steps and _open_end(rest)):
                 steps.append((rest.strip(), last))
                 rest = ""
             break

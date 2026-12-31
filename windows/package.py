@@ -6,7 +6,8 @@ dist/SuiSheng-Update.exe  the same without Python and the speech model, for who 
 dist/update.json          what an installed SuiSheng reads to find out about this version
 
 Needs Python 3.12 (the byte code has to match), uv, Go 1.21+ and NSIS (makensis).
-Nothing is downloaded on the user's computer: everything comes from here, pinned by hash.
+Nothing has to be downloaded on the user's computer before it works: everything comes from here, pinned by hash.
+The larger models for hearing and speaking are fetched later by the program itself, see app/packs.py.
 """
 from __future__ import annotations
 

@@ -20,5 +20,11 @@ Copyright 2026 the SuiSheng authors
     包括 sherpa-onnx、onnxruntime、NumPy、Pillow、comtypes、dxcam、pywin32、pypinyin、anthropic 等
   - Microsoft Visual C++ 运行库（微软允许随软件一起分发）
 
+下面这些模型不在安装包里，由软件从 ModelScope、Hugging Face 或 GitHub 下载到你的电脑上，都可以在设置里停掉：
+  - Fun-ASR-Nano 语音识别模型，作者 FunAudioLLM / 阿里巴巴（https://github.com/FunAudioLLM/Fun-ASR，Apache-2.0）
+  - Kokoro-82M-v1.1-zh 语音合成模型，作者 hexgrad（https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh，Apache-2.0）
+  - Matcha-TTS 中英文语音合成模型，作者 dengcunqin（Apache-2.0），声码器为 Vocos（https://github.com/gemelo-ai/vocos，MIT）
+  以上模型的 ONNX 版本都由 k2-fsa/sherpa-onnx（https://github.com/k2-fsa/sherpa-onnx，Apache-2.0）转换和发布。
+
 This product is a modified version of MiniSkydive, licensed under the Apache License,
 Version 2.0. See LICENSE for the full text.

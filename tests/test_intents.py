@@ -166,3 +166,33 @@ def test_a_message_is_still_a_message(text, who, what):
 
 def test_buttons_with_such_names_can_be_pressed():
     assert [(parse(t).kind, parse(t).arg) for t in ("按排序", "点按日期排序", "按保存")] == [("click", "排序"), ("click", "按日期排序"), ("click", "保存")]
+
+
+LOOSE = [
+    ("那个，你帮我把那个网页往下拉一拉，我要看下面的", "scroll", "down", 3), ("再往下一点", "scroll", "down", 3), ("看下面的", "scroll", "down", 3), ("往上翻一翻", "scroll", "up", 3),
+    ("太亮了，刺眼睛", "brightness", "change", -20), ("屏幕有点暗", "brightness", "change", 20), ("太吵了", "volume", "change", -20), ("声音太小了，听不清", "volume", "change", 20), ("听不见", "volume", "change", 20),
+    ("不要这个声音了", "mute", "on", None), ("这个窗口碍事，给我弄没了", "window", "min", None), ("把这个窗口收起来", "window", "min", None), ("上一个窗口", "window", "switch", None),
+    ("给我把这一段复制一下", "keys", "ctrl+c", None), ("贴到这里", "keys", "ctrl+v", None), ("把这个文档保存下来", "keys", "ctrl+s", None), ("撤回刚才那一步", "keys", "ctrl+z", None), ("切换输入法", "keys", "win+space", None),
+    ("打开设置里的蓝牙", "settings", "bluetooth", None), ("字太小了我看不清", "browser", "ctrl++", None), ("回到刚才那一页", "browser", "alt+left", None), ("现在几点了呀", "clock", "time", None),
+    ("我找不到我刚下载的那个文件了", "newest", "", None), ("刚才下载的东西在哪", "newest", "", None), ("打开微信，不对，打开QQ", "open", "QQ", None), ("你帮我打开微信", "open", "微信", None), ("行，你先帮我打开记事本", "open", "记事本", None),
+]
+
+
+@pytest.mark.parametrize("text, kind, arg, value", LOOSE)
+def test_what_people_say_when_something_bothers_them(text, kind, arg, value):
+    many = chain(text, voice=True)
+    hit = many.steps[0][1] if many and len(many.steps) == 1 and not many.more else None if many else parse(text, voice=True)
+    assert hit is not None and (hit.kind, hit.arg, hit.value) == (kind, arg, value)
+
+
+@pytest.mark.parametrize("text", ["这个网页好看吗", "声音是什么", "我想听周杰伦的歌", "那个窗口是干什么的", "太大了", "黑色的图片", "把输入法切成英文", "把刚才那个关掉", "太亮了怎么办", "声音太小怎么调", "标题的字太小，改成二号",
+                                  "把刚下载的文件发给张三", "帮我看看下面这段话写得对不对", "把第二段的字弄大一点"])
+def test_a_wish_that_needs_a_look_is_left_to_the_model(text):
+    assert chain(text, voice=True) is None and parse(text, voice=True) is None
+
+
+def test_a_wish_and_its_reason_is_one_thing():
+    c = chain("把声音弄小点，太吵了", voice=True)
+    assert len(c.steps) == 1 and c.steps[0][1].kind == "volume" and not c.more
+    c = chain("太吵了，打开微信", voice=True)
+    assert [i.kind for _, i in c.steps] == ["volume", "open"]

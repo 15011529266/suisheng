@@ -249,6 +249,13 @@ class App:
     def on_retitle(self, title: str) -> None:
         self.bar.flash(title, "accent", 1.6)
 
+    def on_understood(self, text: str) -> None:
+        self.bar.flash(f"明白：{text}", "accent", 2.0)
+
+    def on_packs(self) -> None:
+        if (page := self.pages.get("settings")) is not None:
+            page.packs_changed()
+
     def on_learned(self, word: str) -> None:
         self.cards.notice(f"记住了“{word}”，以后读音一样就写成它", "ok", buttons=(("不用记", lambda: self.engine.call(self.engine.forget_word, word)),), name="learned")
 

@@ -10,6 +10,7 @@ The window side calls `submit`, `answer`, `apply` … from its own thread and re
     ask      text                       a question the user answers in words
     task     title, state, note         running | done | failed | stopped
     retitle  title                      the running task got longer
+    understood text                     how the model puts what the user wants
     learned  word                       from a correction: written like this from now on
     heard    text, final                words from the microphone
     added    text, kind                 an instruction that went into the running task
@@ -27,6 +28,7 @@ The window side calls `submit`, `answer`, `apply` … from its own thread and re
     draft    Script, goal               a routine to look at, name and save
     kept     ts                         this finished task can be saved as a routine
     speaking bool
+    packs                               a larger model for hearing or speaking is being fetched, is there, or failed
     update   News                       a new version: found, being downloaded, ready to be put in place, or not
     step_aside                          SuiSheng's own window covers the place to click: hide it for a moment
 """
@@ -66,15 +68,21 @@ from ..skills.intents import chain, parse
 from ..skills.outside import Outside, State
 from ..skills.router import Skills
 from ..skills.sites import SITES, find_site
-from ..skills.sound import alike
+from ..skills.sound import alike, names_near, pinyin
 from ..workflows.polish import Advice, advise
 from ..workflows.recorder import Recorder, unfinished
 from ..workflows.script import Script, with_dates
 from ..workflows.trail import Trace, steps_of, without_secrets
 from ..workflows.trail import tidy as tidy_steps
+from .hearing import MOST_SLOW, NEEDS_FREE, NEEDS_MEMORY, PACK, Careful, memory, plausible
+from .hearing import load as load_ear
 from .hotkey import Hotkey
+from .natural import SAMPLE, TOO_SLOW, Natural
+from .natural import load as load_voice
+from .packs import Fetch, PackError, Packs
 from .settings import HOTKEYS, MODES, Settings, Store
-from .speaker import Speaker, chime
+from .speaker import Speaker, Voices, chime
+from .speaker import _engine as windows_voice
 from .update import EVERY_S, FIRST_LOOK_S, News, Release, UpdateError, Updater
 from .voice import Listener, MicError, Microphone, called, lesson, nearly_called
 
@@ -83,6 +91,8 @@ IDLE_MS = 8000  # with nothing said for this long the microphone is released
 JOIN_S = 1.2  # a pause up to this long after a sentence that counted as finished was only a breath
 CARD_S = 20.0  # that long a question may be answered without the name first
 DEAD_S = 6.0  # an open microphone that is silent for this long is gone
+REST_S = 20 * 60.0  # unused for this long, a large model gives its memory back
+_LIKE_NAME = re.compile(r"^(?:[嗨嘿黑海喂诶哎][，, ]?)?[随水谁睡虽岁碎隋遂穗税髓绥孙]")
 LANGUAGE = "zh"  # left to itself the recognizer takes short or noisy words for Japanese or Korean; English and Cantonese still work
 NO_MODEL = "还没有选择模型。打开设置，选一个并填好 key"
 SEARCH = ("百度", "必应", "谷歌", "搜狗", "360搜索")
@@ -119,6 +129,7 @@ class Entry:
     tokens: dict[str, int] = field(default_factory=dict)
     ms: dict[str, int] = field(default_factory=dict)
     model: str = ""
+    meant: str = ""  # how the model put it
 
 
 @dataclass
@@ -129,6 +140,7 @@ class Parts:
     system: Any = None
     board: Any = None
     recognize: Callable[[bytes], Awaitable[str]] | None = None
+    careful: Callable[[bytes, str], Awaitable[str]] | None = None
     score: Callable[[bytes], float] | None = None
     forget: Callable[[], None] = lambda: None
     microphone: Any = None
@@ -181,6 +193,13 @@ class Engine(PilotUI):
         self._mic_was_on = False
         self._jobs: set[asyncio.Task[Any]] = set()
         self._recognizer: Any = None
+        self._ear: Careful | None = None  # the careful recognizer
+        self.packs = Packs(self.store.folder)
+        self.fetches: dict[str, Fetch] = {}
+        self._fetching: dict[str, asyncio.Task[Any]] = {}
+        self._told_fetch = False
+        self._try_voice = ""  # to be heard as soon as it is there
+        self.natural = Natural(self.packs.ready, load=self._load_voice)
         self._last_goal = ""  # to do it once more
         self._spoken_goal = False  # the running task was asked for aloud
         self._began = self._ended = self._pause = 0.0  # of what was said last, and before it
@@ -238,11 +257,11 @@ class Engine(PilotUI):
         self.skills = Skills(self.desk, system=parts.system, board=parts.board, settings=s.skills(), data_dir=self.store.folder,
                              outside=Outside(self.store.folder / "mcp", self.store.box, changed=lambda: self.emit("outside")))
         self.gate = Gate(s.confirm, self.shield.rules, free=set(s.no_ask))
-        self.pilot = Pilot(self.desk, self, self._quick, strong=self._strong, gate=self.gate, skills=self.skills, settings=PilotSettings(s.mode, token_limit=s.token_limit),
+        self.pilot = Pilot(self.desk, self, self._quick, strong=self._strong, gate=self.gate, skills=self.skills, settings=PilotSettings(s.mode, s.think, token_limit=s.token_limit),
                            crew=lambda: self._crew)
         self.pilot.has_model = lambda: self._models is not None
         self.desk.monitor.on_escape = lambda: self.call(self.pilot.stop, "按 Esc 停下了")
-        self.speaker = parts.speaker or Speaker(changed=lambda on: self.emit("speaking", on), trouble=lambda text: self.emit("notice", text, "info"))
+        self.speaker = parts.speaker or Speaker(make=lambda: Voices(self.natural, windows_voice()), changed=lambda on: self.emit("speaking", on), trouble=lambda text: self.emit("notice", text, "info"))
         self.listener = self._make_listener(parts)
         self.mic = parts.microphone or Microphone(self._audio_in, s.microphone)
         if parts.microphone is not None:
@@ -255,13 +274,16 @@ class Engine(PilotUI):
         self._later(self._warm_up())
         self._later(self._watch_updates())
         self._later(self._keep_listening())
+        self._later(self._watch_packs())
 
     def _make_listener(self, parts: Parts) -> Listener:
         score, forget = parts.score, parts.forget
         if score is None:
             score, forget = _speech_detector()
         listener = Listener(score, parts.recognize or self._transcribe, started=self._speech_began, heard=self._partly, sentence=self._sentence, noise=self._only_noise,
-                            complete=self._is_complete, spoken=lambda: self.speaker.audible, forget=forget)
+                            complete=self._is_complete, spoken=lambda: self.speaker.audible, forget=forget,
+                            careful=None if parts.recognize is not None and parts.careful is None else parts.careful or self._listen_again,
+                            literal=lambda: self.pilot.dictating)
         listener.words = list(self.settings.words)
         return listener
 
@@ -283,6 +305,8 @@ class Engine(PilotUI):
         await self.pilot.close()
         await asyncio.to_thread(self.desk.close)
         self.skills.close()
+        if self._ear is not None:
+            self._ear.close()
         await self.skills.outside.close()
         for job in list(self._jobs):
             job.cancel()
@@ -481,7 +505,7 @@ class Engine(PilotUI):
         self.shield.settings = s.privacy()
         self.shield.rules = self.gate.rules = s.rules()
         self.gate.level, self.gate.free = s.confirm, set(s.no_ask)
-        self.pilot.settings = replace(self.pilot.settings, mode=s.mode, token_limit=s.token_limit)
+        self.pilot.settings = replace(self.pilot.settings, mode=s.mode, think=s.think, token_limit=s.token_limit)
         self.skills.settings, self.skills.files.allowed = s.skills(), list(s.folders)
         self.skills.web.use(s.web)
         self.skills.outside.use(s.outside, offline=s.use == "local")
@@ -497,8 +521,12 @@ class Engine(PilotUI):
             if on:
                 await self._open_mic()
         if old.recognizer != s.recognizer:
-            self._recognizer = None
-            self._later(self._load_recognizer())
+            s.slow_hearing = False
+            if s.recognizer == "fast" and self._ear is not None:
+                self._ear.close()
+                self._ear = None
+        if (old.recognizer, old.voice, old.speak, old.use) != (s.recognizer, s.voice, s.speak, s.use):
+            self._later(self._get_packs())
         if not s.speak:
             self.speaker.stop()
         if old.hotkey != s.hotkey and sys.platform == "win32" and not await asyncio.to_thread(self.hotkey.set, s.hotkey):
@@ -711,6 +739,13 @@ class Engine(PilotUI):
         if self.history and self.history[0].state == "running":
             self.history[0].title = title
         self.emit("retitle", title)
+
+    def understood(self, goal: str) -> None:
+        goal = self.shield.vault.mask(goal)
+        if self.history and self.history[0].state == "running":
+            self.history[0].meant = goal
+        if pinyin(goal) != pinyin(self._last_goal):
+            self.emit("understood", goal)
 
     def task(self, title: str, state: str, note: str = "") -> None:
         note, title = self.shield.vault.mask(note), self.shield.vault.mask(title)
@@ -1031,6 +1066,8 @@ class Engine(PilotUI):
             return
         self._audio_at = time.monotonic()
         self.emit("mic", self._mic_state())
+        if self._ear is None or not self._ear.awake:
+            self._later(self._wake_ear())
         if not self.pilot.busy and not self.dozing:
             self._later(self._get_ready())
 
@@ -1153,6 +1190,8 @@ class Engine(PilotUI):
         self._awake_until = max(self._awake_until, time.monotonic() + IDLE_MS / 1000)
         self.emit("heard", mine, True)
         self.emit("mic", self._mic_state())
+        if self.listener.also:
+            self.pilot.also = {mine: self.listener.also}
         self._later(self.submit(mine, "voice"))
 
     def _is_complete(self, text: str) -> bool:
@@ -1177,7 +1216,7 @@ class Engine(PilotUI):
             return
         from ..audio.asr import LocalSenseVoiceASR
 
-        self._recognizer = asr = LocalSenseVoiceASR(ASRConfig(local_profile=self.settings.recognizer, language=LANGUAGE))
+        self._recognizer = asr = LocalSenseVoiceASR(ASRConfig(local_profile="sensevoice-small", language=LANGUAGE))
         try:
             await asr.prewarm()
         except Exception as exc:  # noqa: BLE001 - file missing, download failed, library missing
@@ -1194,6 +1233,168 @@ class Engine(PilotUI):
                 self._told_at = time.monotonic()
                 self.emit("notice", "语音识别还没有准备好，可以先打字", "warn")
             raise
+
+    async def _wake_ear(self) -> None:
+        """Get the careful recognizer ready, when it is wanted and there."""
+        if self._ear is None and self._wants_ear() and (folder := self.packs.ready(PACK)) is not None:
+            self._ear = Careful(folder, load=self._load_ear)
+        if self._ear is not None and not self._ear.awake:
+            if 0 < memory(free=True) < NEEDS_FREE and sys.platform == "win32":
+                print("[SuiSheng] Not enough free memory for the careful recognizer just now", flush=True)
+                self._ear.close()
+                self._ear = None
+                return
+            try:
+                await self._ear.wake()
+            except Exception as exc:  # noqa: BLE001 - the library raises its own types; the quick one still works
+                print(f"[SuiSheng] The careful recognizer cannot be used: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+                self._ear = None
+
+    def no_ear(self) -> str:
+        """Why this computer cannot have the careful recognizer: memory | slow | ""."""
+        return "memory" if (memory() or NEEDS_MEMORY) < NEEDS_MEMORY else "slow" if self.settings.slow_hearing else ""
+
+    def _wants_ear(self) -> bool:
+        return self.parts.recognize is None and self.settings.recognizer == "auto" and not self.no_ear()
+
+    async def hear_again(self) -> None:
+        """It was too slow, but the user wants to give it another chance."""
+        await self.apply(replace(self.settings, slow_hearing=False))
+        await self._get_packs()
+
+    def _load_ear(self, folder: Path) -> Any:
+        with self.packs.trying(PACK):
+            return load_ear(folder)
+
+    def _load_voice(self, folder: Path, pack: str) -> Any:
+        with self.packs.trying(pack):
+            return load_voice(folder, pack)
+
+    async def _listen_again(self, pcm: bytes, quick: str) -> str:
+        """The careful recognizer has the last word, unless the sentence was not meant for us or it says something odd."""
+        ear = self._ear
+        if ear is None or (self.settings.listen == "wake" and (called(quick) == "" or (self._meant(quick) is None and not _LIKE_NAME.match(quick)))):
+            return quick
+        near = await asyncio.to_thread(names_near, quick, [*self.settings.words, *self._names()])
+        text = await ear.hear(pcm, [n for n in near if n.lower() not in quick.lower()][:2])
+        if ear.slow >= MOST_SLOW and self._ear is ear:
+            ear.close()
+            self._ear, self.settings.slow_hearing = None, True
+            self._later(self._save())
+            self.emit("notice", "这台电脑跑更准的识别太慢，已经换回快的那个。可以在设置的“语音”里再打开", "info")
+        return text if plausible(quick, text) else quick
+
+    # ================================================================== larger models, fetched in the background
+    def wanted_packs(self) -> list[str]:
+        s, out = self.settings, []
+        if self._wants_ear():
+            out.append(PACK)
+        if self.parts.speaker is None and s.speak and (s.voice == "" or self.natural.has(s.voice)):
+            out.append(self.pack_of(s.voice))
+        return out
+
+    def pack_of(self, voice: str) -> str:
+        """What has to be fetched for this voice, "" for one of Windows."""
+        if voice and not self.natural.has(voice):
+            return ""
+        return voice.partition(":")[0] or ("matcha" if self.natural.pace.get("kokoro", 0.0) > TOO_SLOW else "kokoro")
+
+    async def _watch_packs(self) -> None:
+        for id_ in self.packs.packs:
+            self._fetched(id_, "ready" if self.packs.ready(id_) else "failed" if self.packs.broken(id_) else "none", text="上次用它的时候出错了，先停用" if self.packs.broken(id_) else "", quiet=True)
+        await self._use_packs()
+        if self.updater.root is None:
+            return  # started from the source code: only when asked
+        await asyncio.sleep(FIRST_LOOK_S)
+        while True:
+            await self._get_packs()
+            for _ in range(30):
+                await asyncio.sleep(60)
+                if self._ear is not None and not self.listener.in_speech:
+                    self._ear.rest(REST_S)
+                self.natural.rest(REST_S)
+
+    async def _get_packs(self) -> None:
+        """What the settings call for and is not there yet, one after the other."""
+        await self._use_packs()
+        if self.updater.root is None or self.settings.use == "local":
+            return  # nothing goes in or out unasked
+        missing = [i for i in self.wanted_packs() if i not in self.settings.no_packs and not self.packs.ready(i) and not self.packs.broken(i)]
+        if missing and not self._told_fetch:
+            self._told_fetch = True
+            size = sum(self.packs.packs[i].size for i in missing) / 1e6
+            self.emit("notice", f"正在后台下载{'和'.join(self.packs.packs[i].title for i in missing)}，一共 {size:.0f} MB。不影响使用，下载完自动换上。不想要可以在设置的“语音”里停下", "info")
+        for id_ in missing:
+            await self.fetch(id_)
+
+    def _fetched(self, id_: str, kind: str, *, done: int = 0, size: int = 0, text: str = "", quiet: bool = False) -> None:
+        self.fetches[id_] = Fetch(kind, done, size or self.packs.packs[id_].size, text)
+        if not quiet:
+            self.emit("packs")
+
+    async def fetch(self, id_: str, asked: bool = False) -> None:
+        """Download one of the larger models and use it."""
+        if asked and id_ in self.settings.no_packs:
+            self.settings.no_packs.remove(id_)
+            await self._save()
+        if (job := self._fetching.get(id_)) is None or job.done():
+            job = self._fetching[id_] = self._later(self._fetch(id_))
+        await asyncio.wait({job})
+
+    async def _fetch(self, id_: str) -> None:
+        shown = 0.0
+
+        def progress(done: int, size: int) -> None:
+            nonlocal shown
+            if time.monotonic() - shown > 0.4:
+                shown = time.monotonic()
+                self._fetched(id_, "loading", done=done, size=size)
+
+        self._fetched(id_, "waiting")
+        try:
+            await self.packs.get(id_, progress)
+        except PackError as exc:
+            self._fetched(id_, "failed", text=str(exc))
+            return
+        except asyncio.CancelledError:
+            self._fetched(id_, "off")
+            raise
+        except Exception as exc:  # noqa: BLE001 - a better voice is never worth an accident
+            print(f"[Packs] {type(exc).__name__}: {exc}", flush=True)
+            self._fetched(id_, "failed", text="下载时出错了")
+            return
+        self._fetched(id_, "ready")
+        await self._use_packs()
+        self.emit("notice", f"{self.packs.packs[id_].title}已经换上了" + ("" if id_ == PACK else "。可以在设置的“语音”里试听、换别的声音"), "info")
+        if (voice := self._try_voice) and voice.partition(":")[0] == id_:
+            self.try_voice(voice)
+
+    async def fetch_stop(self, id_: str) -> None:
+        """The user does not want it. What is already there of it stays for another time."""
+        self.settings.no_packs = [*dict.fromkeys([*self.settings.no_packs, id_])]
+        if (job := self._fetching.get(id_)) is not None and not job.done():
+            job.cancel()
+        self._fetched(id_, "off")
+        await self._save()
+
+    async def _use_packs(self) -> None:
+        await self._wake_ear()
+        if self.parts.speaker is None and self.settings.speak and (self.settings.voice == "" or self.natural.has(self.settings.voice)):
+            try:
+                await asyncio.to_thread(self.natural.warm_up, self.settings.voice)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[SuiSheng] The voice cannot be used: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+
+    def try_voice(self, voice: str) -> None:
+        """Let the user hear it, whatever the other settings say."""
+        self._try_voice = ""
+        id_ = voice.partition(":")[0] if voice else ""
+        if id_ and self.natural.has(voice) and self.packs.ready(id_) is None:
+            self._try_voice = voice
+            self._later(self.fetch(id_, True))
+            self.emit("notice", "这个声音还没下载，正在下载，好了就读给你听", "info")
+            return
+        self.speaker.say(SAMPLE, voice=voice, speed=self.settings.speed)
 
     # ================================================================== history and what was sent
     def sent(self) -> list[Sent]:

@@ -22,9 +22,9 @@ from ..types import ActionCommand
 MAX_STEPS = 5
 
 TEXT_VERBS = frozenset({"type", "fill"})
-_STRING_VERBS = frozenset({"open_app", "open_url", "say", "ask", "note", "done", "fail", "escalate", "plan", "next"})
+_STRING_VERBS = frozenset({"open_app", "open_url", "say", "ask", "note", "done", "fail", "escalate", "plan", "next", "goal"})
 _POINTER_VERBS = frozenset({"click", "double_click", "right_click", "middle_click", "move"})
-_FREE_VERBS = frozenset({"say", "note", "plan", "next", "done", "fail", "noop"})  # do not count towards MAX_STEPS
+_FREE_VERBS = frozenset({"say", "note", "plan", "next", "goal", "done", "fail", "noop"})  # do not count towards MAX_STEPS
 _SHAPES = frozenset({"circle", "arrow", "bubble", "highlight", "number"})
 _VERB_ALIASES = {
     "reply": "say", "answer": "say", "speak": "say", "tell": "say",
@@ -34,12 +34,17 @@ _VERB_ALIASES = {
     "key": "press", "keypress": "press", "hotkey": "press", "shortcut": "press",
     "zoom": "zoom_in", "launch": "open_app", "open": "open_app", "goto": "open_url", "navigate": "open_url",
     "finish": "done", "finished": "done", "complete": "done", "give_up": "fail", "sleep": "wait",
-    "remember": "note", "question": "ask", "shell": "run_shell", "run_bash": "run_shell", "bash": "run_shell",
+    "remember": "note", "understand": "goal", "understood": "goal", "intent": "goal", "question": "ask", "shell": "run_shell", "run_bash": "run_shell", "bash": "run_shell",
 }
 VERBS = frozenset(
     TEXT_VERBS | _STRING_VERBS | _POINTER_VERBS
     | {"press", "scroll", "drag", "wait", "zoom_in", "annotate", "tool", "run_shell", "noop"}
 )
+
+# Smaller models write a tool like a verb: `folder "下载"`, `close_window`. The value goes to the parameter that matters.
+_TOOL_VERBS = {"folder": "name", "settings": "page", "find": "name", "open_file": "path", "files": "in", "window": "do", "media": "key", "volume": "", "brightness": "", "rename": "", "mkdir": "path",
+               "trash": "", "undo": "", "apps": "find", "clip_read": "", "clip_write": "text", "end_app": "name"}
+_WINDOW_VERB = re.compile(r"^(close|min|max|minimi[sz]e|maximi[sz]e|restore)_?(?:window|app)$")
 
 _QUOTES = {'"': '"', "“": "”", "'": "'", "‘": "’", "「": "」", "『": "』"}
 _PREFIX_RE = re.compile(r"^(?:[-*•>]+\s+|\d{1,2}[.)、]\s*|`+)")
@@ -226,7 +231,9 @@ def _build(verb: str, body: str, raw: str) -> ActionCommand | None:
         if not re.fullmatch(r"[^\W\d][\w.\-]*", head):
             return None
         params: dict[str, Any] = {}
-        if rest.strip():
+        if (key := _TOOL_VERBS.get(head)) and rest.strip() and rest.lstrip()[0] != "{":
+            params = {key: unquote(rest)}
+        elif rest.strip():
             try:
                 obj = json.loads(rest.strip())
             except json.JSONDecodeError:
@@ -336,6 +343,10 @@ def split_verb(line: str) -> tuple[str, str] | None:
     if word in _SHAPES and word != "number":  # `circle @12` is shorthand for `annotate circle @12`
         return "annotate", f"{word} {rest}"
     verb = _VERB_ALIASES.get(word, word)
+    if verb not in VERBS and word in _TOOL_VERBS:
+        return "tool", f"{word} {rest}"
+    if verb not in VERBS and (m := _WINDOW_VERB.match(word)):
+        return "tool", f'window {{"do":"{m.group(1)[:3] if m.group(1).startswith("m") else m.group(1)}"}}'
     return (verb, rest) if verb in VERBS else None
 
 

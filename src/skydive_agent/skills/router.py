@@ -31,7 +31,7 @@ from ..workflows.script import Library
 from . import shell
 from .dictation import is_start, is_stop, sentence
 from .files import Change, FileError, FileTool, openable
-from .intents import FOLDERS, Chain, Intent, chain, parse
+from .intents import FOLDERS, SETTINGS, Chain, Intent, chain, parse
 from .office import HELP as OFFICE_HELP
 from .office import NAMES as OFFICE_NAMES
 from .office import Office
@@ -71,6 +71,7 @@ tool folder {"name":"下载"}             打开文件夹窗口
 tool clip_read {}                     读剪贴板。写入用 tool clip_write {"text":"……"}
 tool volume {"set":30}                也可以 {"change":-10}、{"mute":true}。亮度用 tool brightness
 tool media {"key":"next"}             next、prev、play
+tool settings {"page":"蓝牙"}           打开 Windows 设置里的这一页，如 显示、声音、网络、打印机、默认应用
 tool window {"do":"max","name":"记事本"} min max restore left right close desktop，不写 name 就是当前窗口
 tool apps {}                          正在运行的软件。{"find":"音乐"} 查已安装的
 tool end_app {"name":"记事本"}          结束没有响应的软件
@@ -315,6 +316,27 @@ class Skills:
             raise FileError(f"没有“{name}”这个文件夹")
         self.system.start(str(path))
         return f"已打开{name}"
+
+    async def _on_newest(self, _i: Intent, pilot: Pilot) -> Outcome:
+        """The file that was downloaded last, selected in its folder."""
+        if (no := await self._may(pilot)) is not None:
+            return no
+        path = await self._bg(self._newest)
+        if path is None:
+            return self._done(await self._bg(self._open_folder, "下载") + "，里面没有文件")
+        await self._bg(self.system.reveal, str(path))
+        return self._done(f"最近下载的是 {path.name}")
+
+    def _newest(self) -> Path | None:
+        folder, files = self.system.folder("下载"), []
+        for p in folder.iterdir() if folder is not None and folder.is_dir() else ():
+            try:
+                if p.is_file() and not p.name.startswith((".", "~")) and p.suffix.lower() not in (".crdownload", ".tmp", ".part", ".download", ".ini"):
+                    s = p.stat()
+                    files.append((max(s.st_mtime, s.st_ctime), p))  # what was unpacked or copied keeps an old date of change
+            except OSError:
+                continue
+        return max(files)[1] if files else None
 
     async def _on_find_file(self, i: Intent, pilot: Pilot) -> Outcome:
         if (no := await self._may(pilot)) is not None:
@@ -829,6 +851,12 @@ class Skills:
             raise OSError("没有要放进剪贴板的文字")
         self.board.put_text(text)
         return f"已放进剪贴板，共 {len(text)} 字"
+
+    def _tool_settings(self, p: dict[str, Any]) -> str:
+        name = str(p.get("page") or p.get("name") or "").strip().removesuffix("设置")
+        page = SETTINGS.get(name.lower().replace("-", "").replace(" ", ""), "")
+        self.system.start(f"ms-settings:{page}")
+        return f"已打开“{name}”设置" if page or not name else f"没有叫“{name}”的设置页，打开了 Windows 设置的首页"
 
     def _tool_volume(self, p: dict[str, Any]) -> str:
         if "mute" in p:

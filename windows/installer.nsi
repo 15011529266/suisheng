@@ -278,6 +278,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\SuiSheng"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SuiSheng"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "SuiSheng"
+  RMDir /r "$LOCALAPPDATA\SuiSheng\models" ; fetched by the program, more than 1 GB; it can fetch them again
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "设置、历史和日志要一起删掉吗？$\n以后还想再装的话，点“否”。" /SD IDNO IDNO keep
     RMDir /r "$LOCALAPPDATA\SuiSheng"
   keep:

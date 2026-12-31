@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, TypeVar
 
-from ..actions.desk import ActResult, Desk, Located, Observation, app_name
+from ..actions.desk import APP_NAMES, ActResult, Desk, Located, Observation, app_name
 from ..actions.marks import Shot
 from ..actions.screen_feed import Rect
 from ..actions.step_parser import StepEvent, StepParser
@@ -24,10 +24,11 @@ from ..llm.errors import ModelError
 from ..llm.router import ONE_STEP, Crew, simple
 from ..safety.apps import TERMINAL_EXES, stricter
 from ..safety.gate import READ_ONLY, Decision, Gate, Scene, Target, describe, sensitivity
+from ..skills.sound import names_near
 from ..types import ActionCommand
 from ..workflows.trail import Trace
 from .ahead import MAX_AHEAD, to_command
-from .dialogue import GUIDE_RULE, PLAN_RULE, Dialogue, system_prompt
+from .dialogue import FIRST, GUIDE_RULE, PLAN_RULE, Dialogue, system_prompt
 from .progress import EFFECT, POINTER, Step, Verdict, judge, may_repeat, signature
 from .steering import Instruction, SteeringQueue, classify, says_again, says_nothing
 
@@ -37,6 +38,8 @@ _WHERE = re.compile(r"在哪|哪里|哪儿|什么地方|怎么(?:弄|设|做|用
 _DO_IT = re.compile(r"帮我|给我(?!指|圈|看)|替我|请你?(?:把|打开|点)|直接")
 # "在哪" inside a message or a search is content, not a question to us.
 _TELLS = re.compile(r"^(?:[给跟向].{1,16}?(?:发|说|留|回|讲)|告诉|问(?!题)|回复|搜(?:索|一下)|查(?:一下|询)|输入(?!法|框)|写(?:一|个|封|上)|发(?:消息|邮件|微信|给)|翻译|把)")
+_PROGRAM = re.compile(r"软件|程序|应用|客户端|工具|播放器|浏览器|打开|启动|切换?到|想(?:听|看|写|玩|剪|画|聊|录)|\bapp\b|\bopen\b", re.I)
+MOST_PROGRAMS = 60  # names of installed programs in one request
 BACK_AFTER_TAKEOVER = "用户刚才自己动手操作过，画面可能和之前不同，请按现在的画面继续。"
 REFUSED = "用户没有同意"
 NO_WINDOW = frozenset({"tool", "run_shell", "open_app", "open_url", "wait"})  # do not depend on what is on the screen
@@ -83,6 +86,7 @@ class PilotUI:
     def ask(self, question: str) -> None: ...
     def task(self, title: str, state: str, note: str = "") -> None: ...
     def retitle(self, title: str) -> None: ...
+    def understood(self, goal: str) -> None: ...  # how the model puts what the user wants
     def annotate(self, shape: str, rect: Rect | None, text: str = "", number: int = 0) -> None: ...
     def numbers(self, items: list[tuple[int, Rect]]) -> None: ...  # an empty list hides them
     def heard(self, ins: Instruction) -> None: ...
@@ -97,6 +101,7 @@ class PilotUI:
 @dataclass
 class PilotSettings:
     mode: str = "drive"  # drive | plan | guide
+    think: str = "auto"  # fast | auto | careful: who takes the first look at a wish, see `Pilot._deep`
     max_turns: int = 36
     token_limit: int = 0  # per task, 0 = no limit
     max_zooms: int = 2
@@ -134,6 +139,7 @@ class Pilot:
         self.skills, self.settings = skills, settings or PilotSettings()
         self.queue = SteeringQueue(self._on_instruction)
         self.past: list[str] = []
+        self.also: dict[str, str] = {}  # goal -> what another recognizer heard
         self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hands")
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
@@ -371,7 +377,7 @@ class Pilot:
     async def _run(self, goal: str, source: str) -> None:
         self.tokens = {"in": 0, "out": 0, "cached": 0, "calls": 0}
         self.trail, self.scripted, self.routine, self._quiet = [], False, "", False
-        self._goal, self._asking, self._alone = goal, False, True
+        self._goal, self._asking, self._alone, self._meaning = goal, False, True, ""
         self.started, self.halfway, self.trouble = (), False, ""
         self._looked: dict[str, str] = {}  # windows of this task that are not for everybody, and their kind
         self.gate.new_task()
@@ -400,7 +406,8 @@ class Pilot:
             await self.do(self.desk.end_task)
             self.desk.monitor.stop()
         goal = self._goal  # more may have been said since the beginning
-        self.past = [*self.past, f"{goal[:80]}（{ {'done': '完成', 'failed': '没做成', 'stopped': '中途停下'}[out.state] }{'：' + out.note[:80] if out.note and not self._hidden else ''}）"][-3:]
+        said = goal if self._hidden else self._meaning or goal  # "它" in the next sentence is easier to find in this one
+        self.past = [*self.past, f"{said[:80]}（{ {'done': '完成', 'failed': '没做成', 'stopped': '中途停下'}[out.state] }{'：' + out.note[:80] if out.note and not self._hidden else ''}）"][-3:]
         self.ui.metrics({"tokens": dict(self.tokens)})
         self.ui.task(goal, out.state, out.note)
         self.ui.state("idle")
@@ -516,7 +523,8 @@ class Pilot:
         self._share_out(team if team is not None and team.helper is not None else None)
         self._local = self._team is not None and simple(goal)
         self._plan, self._guide_once = plan, plan is None and asks_where(goal)
-        talk = self._talk = Dialogue(goal, "", tuple(self.past), spoken=spoken, begun=self.started)
+        near, installed = await self.do(self._software, goal) if self.skills is not None else ((), ())
+        talk = self._talk = Dialogue(goal, "", tuple(self.past), spoken=spoken, begun=self.started, also=self.also.pop(goal, ""), near=near, programs=installed)
         self._remark = self._remark or self.trouble
         tools, rules = self.skills.prompt() if self.skills else "", {}
         last: Observation | None = None
@@ -591,7 +599,10 @@ class Pilot:
                     remarks.append("上一次没有给出可以执行的动作。目标达成就输出 done，否则给出下一步。")
                 if stuck >= 2:
                     remarks.append("已经几次没有效果了，请换一种完全不同的办法。")
-                hard = stuck >= 2 or strong
+                fresh = not talk.turns and plan is None and not order
+                if fresh and (spoken or not simple(talk.goal)):
+                    remarks.insert(0, FIRST)
+                hard = stuck >= 2 or strong or (fresh and self._deep(talk.goal))
                 mode = self.mode(obs)
                 rule = GUIDE_RULE if mode == "guide" else PLAN_RULE if mode == "plan" and self._plan is None else ""
                 extra: tuple[Shot, ...] = (replace(last.shots[0], name="before"),) if hard and last is not None and last.shots and last.policy == "send" and (helping or not was_private) else ()
@@ -608,7 +619,7 @@ class Pilot:
                     continue
                 talk.seen()
                 acted = [s for s in self._steps if s.cmd.verb in EFFECT]
-                empty = 0 if acted or end.kind or self._raw else empty + 1
+                empty = 0 if acted or end.kind or any(not x.lstrip().startswith("goal") for x in self._raw) else empty + 1
                 self._proven = all(s.sure for s in acted) and (self._proven or not order)
                 if self._team is not None and not helping:
                     self._ahead = self._coming[:MAX_AHEAD] if end.kind == "" else []
@@ -652,6 +663,18 @@ class Pilot:
                 self._steps, self._raw, claim = [], [], ""
                 self._ahead.clear()
         return Outcome("failed", "")
+
+    def _deep(self, goal: str) -> bool:
+        """Is this worth a longer thought before the first step? A wish of several parts that is understood wrong costs more time than that."""
+        how = self.settings.think
+        return how == "careful" or (how == "auto" and not simple(goal))
+
+    def _software(self, goal: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """What the model should know about this computer: names that sound like a part of the goal, and what is installed when it is about a program."""
+        names = self.skills.programs.names()
+        near = tuple(n for n in names_near(goal, [*names, *APP_NAMES.values()]) if n.lower() not in goal.lower())
+        named = near or any(n.lower() in goal.lower() for n in names if len(n) >= 2)
+        return near, tuple(names[:MOST_PROGRAMS]) if _PROGRAM.search(goal) and not named else ()
 
     # ------------------------------------------------------------------ a cloud and a local model together
     def _pick(self) -> Any:
@@ -919,8 +942,11 @@ class Pilot:
 
     async def _command(self, cmd: ActionCommand, obs: Observation, mode: str, talk: Dialogue, rings: list[Rect]) -> TurnEnd:
         verb, text = cmd.verb, str(cmd.args.get("text") or "")
-        if verb in ("say", "note", "noop"):
+        if verb in ("say", "note", "noop", "goal"):
             self._raw.append(cmd.raw)
+            if verb == "goal" and text and not talk.turns:
+                self._meaning = text
+                self.ui.understood(text)
             if verb == "say":
                 self.ui.say(text)
             elif verb == "note":
