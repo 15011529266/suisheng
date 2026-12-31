@@ -28,9 +28,50 @@ _UNITS = {"gb": "G", "mb": "兆", "kb": "K", "tb": "T", "km": "公里", "cm": "�
 _ENDING = re.compile(r"(?<=[\w\u4e00-\u9fff])\.(?:docx?|xlsx?|pptx?|pdf|txt|png|jpe?g|gif|zip|rar|7z|exe|mp[34]|csv|md|html?|py|json)\b", re.I)
 _SITE = re.compile(r"\b((?:[a-z0-9-]+\.)+(?:com|cn|net|org|io|ai|tv|cc|gov|edu))\b", re.I)
 
+_DIGITS = "零一二三四五六七八九"
+_MEASURE = r"(?=\s*(?:个|条|张|次|遍|位|只|台|种|份|天|年|封|家|部|件|页|步|点(?!\d)|分钟|小时|周|处|段|行|列|句|首|倍|块|本|项|组|场|万|千|百))"
+_NUMBER = re.compile(rf"(?P<nth>第\s*)?(?P<minus>(?<![\w.])-)?(?:(?P<year>\d{{4}})(?=\s*年)|(?P<parts>\d+(?:\.\d+)+)|(?P<two>(?<!月)(?<!点)2){_MEASURE}|(?P<whole>\d+))")
+
+
+def _value(n: int) -> str:
+    """1080 -> 一千零八十"""
+    if n >= 10000:
+        high, low = divmod(n, 10000)
+        return ("两" if high == 2 else _value(high)) + "万" + ("" if not low else ("零" if low < 1000 else "") + _value(low))
+    out, gap = "", False
+    for unit, name in ((1000, "千"), (100, "百"), (10, "十"), (1, "")):
+        d, n = divmod(n, unit)
+        if d:
+            out += ("零" if gap and out else "") + ("两" if d == 2 and not out and unit >= 100 else _DIGITS[d]) + name
+            gap = False
+        else:
+            gap = True
+    return out.removeprefix("一") if out.startswith("一十") else out or "零"
+
+
+def numbers(text: str) -> str:
+    """Numbers in words. The file that comes with the voices for this cannot be opened below a folder with a Chinese name."""
+    one_by_one = lambda s: "".join(_DIGITS[int(c)] for c in s)  # noqa: E731
+    whole = lambda s: one_by_one(s) if len(s) > 8 or (len(s) > 1 and s[0] == "0") else _value(int(s))  # noqa: E731
+
+    def words(m: re.Match[str]) -> str:
+        if m["year"]:
+            said = one_by_one(m["year"])
+        elif m["parts"]:
+            first, *rest = m["parts"].split(".")
+            said = "点".join([whole(first), *(one_by_one(r) for r in rest)])
+        else:
+            said = "两" if m["two"] and not m["nth"] else whole(m["two"] or m["whole"])
+        cold = m["minus"] and re.match(r"\s*度", text[m.end() :])
+        return ("第" if m["nth"] else "") + ("零下" if cold else "负" if m["minus"] else "") + said
+
+    text = re.sub(r"(?<=\d)[,，](?=\d{3}(?!\d))", "", text)
+    text = re.sub(r"(?<![\d-])(\d{1,4})\s*[-–]\s*(\d{1,4})(?![\d-])", r"\1到\2", text)
+    return _NUMBER.sub(words, text)
+
 
 def speakable(text: str) -> str:
-    """Signs, sizes, file names and abbreviations as they are read out. The voices only know words."""
+    """Signs, sizes, file names, numbers and abbreviations as they are read out. The voices only know words."""
     s = re.sub(r"https?://(?:www\.)?|\bwww\.", "", text)
     s = _ENDING.sub("", s)
     s = _SITE.sub(lambda m: m[1].replace(".", " 点 "), s)
@@ -45,7 +86,7 @@ def speakable(text: str) -> str:
     s = re.sub(r"[“”‘’\"'「」『』《》〈〉【】\[\]()（）{}<>`^]", " ", s)
     s = re.sub(r"[A-Za-z]+", lambda m: " " + (" ".join(m[0].lower()) if (m[0].isupper() and len(m[0]) <= 5) or len(m[0]) == 1 else m[0].lower()) + " ", s)
     s = re.sub(r"(?<=[\u4e00-\u9fff，。！？；：])\s+|\s+(?=[\u4e00-\u9fff，。！？；：])", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+    return re.sub(r"\s+", " ", numbers(s)).strip()
 
 
 def pieces(text: str) -> list[str]:
@@ -132,7 +173,7 @@ def load(folder: Path, pack: str) -> Any:
         own = {"matcha": so.OfflineTtsMatchaModelConfig(acoustic_model=f("model-steps-3.onnx"), vocoder=f("vocos-16khz-univ.onnx"), lexicon=f("lexicon.txt"), tokens=f("tokens.txt"))}
     else:
         own = {"kokoro": so.OfflineTtsKokoroModelConfig(model=f("model.onnx"), voices=f("voices.bin"), tokens=f("tokens.txt"), lexicon=f"{f('lexicon-us-en.txt')},{f('lexicon-zh.txt')}")}
-    return so.OfflineTts(so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(**own, num_threads=threads), rule_fsts=f("number-zh.fst"), max_num_sentences=1))
+    return so.OfflineTts(so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(**own, num_threads=threads), max_num_sentences=1))
 
 
 class Natural:
@@ -237,4 +278,4 @@ class Natural:
             return self._made[key]
 
 
-__all__ = ["Natural", "SAMPLE", "Sound", "TOO_SLOW", "VOICES", "even", "pieces", "speakable"]
+__all__ = ["Natural", "SAMPLE", "Sound", "TOO_SLOW", "VOICES", "even", "numbers", "pieces", "speakable"]

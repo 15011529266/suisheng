@@ -85,14 +85,12 @@ _NANO = (
     ("Qwen3-0.6B/vocab.json", 2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
 )
 _NANO_NAME = "sherpa-onnx-funasr-nano-int8-2025-12-30"
-_NUMBERS = ("number-zh.fst", 64482, "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd")  # how numbers are read
 _KOKORO = (
     ("model.onnx", 325561476, "99db0bc8fd0c5033d249fe922db16768b71b4a6b26cfd93d206fbf66c76efb5f"),
     ("voices.bin", 53790720, "e64a5a581d8c2a350d848f51c3121657cd83aa07ed6109172177345874a7244c"),
     ("tokens.txt", 1111, "931ab2df2400cd65d580a22402024c2347ced8ae9ea300e545144b1aacc48e14"),
     ("lexicon-us-en.txt", 5956885, "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14"),
     ("lexicon-zh.txt", 2122145, "b8a5355d282c26b2e6b739c79dcf9a899f92abd7af3361f4039684b384da9486"),
-    _NUMBERS,
 )
 _MATCHA_LARGE = (
     ("model-steps-3.onnx", 75717082, "524286bf6cf11be74329ae1c682ac69e34d6860c2ea9fd1290319d561540b16a"),
@@ -101,7 +99,6 @@ _MATCHA_LARGE = (
 _MATCHA_SMALL = (
     ("tokens.txt", 21146, "77fee8e5e5dd96b3547119e6159292c648e99e065c54c97777722e3ce710b9a4"),
     ("lexicon.txt", 1400278, "599efdcdaff4df2a123ce988c2cb90abcd59b919ef609ce36eb587d68b7ca2c0"),
-    _NUMBERS,
 )
 _SOFT = _from(f"{_SCOPE}/dengcunqin/matcha_tts_zh_en_20251010/resolve/master", _MATCHA_LARGE)
 

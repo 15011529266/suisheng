@@ -14,7 +14,7 @@ import pytest
 from skydive_agent.app import engine as engine_module
 from skydive_agent.app import hearing, natural
 from skydive_agent.app.hearing import Careful, louder, plausible
-from skydive_agent.app.natural import VOICES, Natural, Sound, even, pieces, speakable
+from skydive_agent.app.natural import VOICES, Natural, Sound, even, numbers, pieces, speakable
 from skydive_agent.app.packs import PACKS, Fetch, Pack, PackError, Packs, Piece
 from skydive_agent.app.settings import Settings
 from skydive_agent.app.speaker import Voices
@@ -244,7 +244,7 @@ def test_the_careful_recognizer_loads_once_rests_and_wakes(tmp_path):
         ear.rest(100)
         await ear.wake()
         assert len(made) == 1
-        ear.rest(0)
+        ear.rest(-1)  # some clocks only move every 16 ms
         for _ in range(100):
             await asyncio.sleep(0.005)
             if not ear.awake:
@@ -277,10 +277,17 @@ def test_a_quiet_microphone_is_made_louder():
 
 # ------------------------------------------------------------------ the voices
 def test_what_is_written_and_what_is_read_out():
-    for text, spoken in (("音量 30%", "音量 百分之30"), ("“微信”已最小化", "微信 已最小化"), ("还剩 12.5 GB", "还剩 12.5 g"), ("现在 14:05", "现在 14点零5分"), ("9:00 开会", "9点 开会"),
-                         ("2026-12-31 到期", "2026年12月31日 到期"), ("存成了 周报.docx", "存成了 周报"), ("CPU 占用高", "c p u 占用高"), ("打开了 https://www.bilibili.com/", "打开了 哔哩哔哩 点 com"),
-                         ("Word 和 QQ", "word 和 q q"), ("1920×1080", "1920乘1080"), ("气温 -3℃", "气温 -3度")):
+    for text, spoken in (("音量 30%", "音量 百分之三十"), ("“微信”已最小化", "微信 已最小化"), ("还剩 12.5 GB", "还剩 十二点五 g"), ("现在 14:05", "现在 十四点零五分"), ("9:00 开会", "九点 开会"),
+                         ("2026-12-31 到期", "二零二六年十二月三十一日 到期"), ("存成了 周报.docx", "存成了 周报"), ("CPU 占用高", "c p u 占用高"), ("打开了 https://www.bilibili.com/", "打开了 哔哩哔哩 点 com"),
+                         ("Word 和 QQ", "word 和 q q"), ("1920×1080", "一千九百二十乘一千零八十"), ("气温 -3℃", "气温 零下三度")):
         assert speakable(text) == spoken, text
+
+
+def test_numbers_are_read_like_a_person_would():
+    for text, spoken in (("0", "零"), ("10", "十"), ("15 分钟", "十五 分钟"), ("20", "二十"), ("110", "一百一十"), ("105", "一百零五"), ("2000", "两千"), ("1200", "一千二百"), ("250", "两百五十"), ("20000", "两万"), ("10086", "一万零八十六"), ("120000", "十二万"), ("30500", "三万零五百"),
+                         ("2个文件", "两个文件"), ("2 个", "两 个"), ("12个", "十二个"), ("第2个", "第二个"), ("12月2日", "十二月二日"), ("2点", "两点"), ("10点2分", "十点二分"), ("2026年", "二零二六年"), ("1,234 元", "一千二百三十四 元"),
+                         ("0.5.0", "零点五点零"), ("3.14", "三点一四"), ("13800138000", "一三八零零一三八零零零"), ("007", "零零七"), ("1-3 页", "一到三 页"), ("-5", "负五"), ("没有数字", "没有数字"), ("", "")):
+        assert numbers(text) == spoken, text
 
 
 def test_a_long_answer_is_cut_where_one_breathes():
@@ -334,7 +341,7 @@ def over(n, s=3.0):
 
 
 def test_an_answer_is_spoken_piece_by_piece():
-    n, tts = voices("kokoro")
+    n, tts = voices("kokoro", takes=0.02)
     n.start("好的，已经打开微信了。要给谁发消息？", "kokoro:9", 1.25)
     assert n.busy() and over(n)
     assert [a[0] for a in tts["kokoro"].asked[1:]] == ["好的，", "已经打开微信了。要给谁发消息？"] and {a[1:] for a in tts["kokoro"].asked[1:]} == {(9, 1.25)}
@@ -470,6 +477,10 @@ def test_a_misheard_order_is_done_as_it_was_meant(program):  # noqa: F811
     ear = careful(p, "切换到微信。")
     p.do(p.engine.toggle_mic)
     p.say("切换道危险", then=".40")
+    end = time.monotonic() + 8
+    while not any(e[0] == "task" for e in list(p.events.queue)) and time.monotonic() < end:
+        p.engine._audio_in(b"\0" * FRAME)  # a real microphone does not stop either
+        time.sleep(0.03)
     assert "微信" in p.wait("task")[1] and ear.asked == [("微信",)]
 
 
